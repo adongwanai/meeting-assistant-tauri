@@ -38,32 +38,32 @@
 
 ### 安装依赖
 
-\`\`\`bash
+```bash
 npm install
-\`\`\`
+```
 
 ### 开发模式
 
-\`\`\`bash
+```bash
 npm run tauri:dev
-\`\`\`
+```
 
 ### 构建应用
 
-\`\`\`bash
+```bash
 npm run tauri:build
-\`\`\`
+```
 
 ### 代码检查
 
-\`\`\`bash
+```bash
 npm run lint
 npm run format
-\`\`\`
+```
 
 ## 项目结构
 
-\`\`\`
+```
 meeting-assistant-tauri/
 ├── src/                    # 前端源码
 │   ├── pages/             # 页面组件
@@ -81,7 +81,7 @@ meeting-assistant-tauri/
 │   ├── Cargo.toml         # Rust 依赖配置
 │   └── tauri.conf.json    # Tauri 配置
 └── package.json           # Node.js 依赖配置
-\`\`\`
+```
 
 ## 数据库设计
 
