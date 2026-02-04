@@ -10,6 +10,16 @@ import { Badge } from '../components/ui/badge';
 import { Input } from '../components/ui/input';
 import { FileText, Mic, Search, Tags } from 'lucide-react';
 
+// Safe date parsing
+const safeDate = (dateStr: string | Date) => {
+  try {
+    const date = typeof dateStr === 'string' ? new Date(dateStr) : dateStr;
+    return isNaN(date.getTime()) ? new Date() : date;
+  } catch {
+    return new Date();
+  }
+};
+
 export default function SearchPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -79,7 +89,7 @@ export default function SearchPage() {
   }, [trimmedQuery]);
 
   const highlightText = (text: string) => {
-    if (!normalizedQuery) return text;
+    if (!text || !normalizedQuery) return text;
     const terms = normalizedQuery.split(/\s+/).filter(Boolean);
     if (!terms.length) return text;
     const regex = new RegExp(`(${terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi');
@@ -95,28 +105,28 @@ export default function SearchPage() {
   const meetingResults = useMemo(() => {
     if (!normalizedQuery && !hasFilters) return [];
     return meetings.filter((meeting) => {
-      const transcriptText = parseTranscript(meeting.transcript).text.toLowerCase();
-      const titleMatch = normalizedQuery ? meeting.title.toLowerCase().includes(normalizedQuery) : true;
+      const transcriptText = parseTranscript(meeting.transcript || '').text.toLowerCase();
+      const titleMatch = normalizedQuery ? meeting.title?.toLowerCase().includes(normalizedQuery) ?? false : true;
       const transcriptMatch = normalizedQuery ? transcriptText.includes(normalizedQuery) : true;
       const summaryMatch = normalizedQuery
         ? meeting.summary?.toLowerCase().includes(normalizedQuery) ?? false
         : true;
       const tagMatch = selectedTags.length === 0
-        || selectedTags.every((tag) => meeting.tags.includes(tag));
+        || (meeting.tags && selectedTags.every((tag) => meeting.tags.includes(tag)));
 
       const dateMatch = (() => {
         if (!startDate && !endDate) return true;
-        const createdAt = new Date(meeting.created_at).getTime();
-        const start = startDate ? new Date(startDate).getTime() : -Infinity;
-        const end = endDate ? new Date(endDate).getTime() + 86400000 : Infinity;
+        const createdAt = safeDate(meeting.created_at).getTime();
+        const start = startDate ? safeDate(startDate).getTime() : -Infinity;
+        const end = endDate ? safeDate(endDate).getTime() + 86400000 : Infinity;
         return createdAt >= start && createdAt <= end;
       })();
 
       const speakerMatch = (() => {
         if (!normalizedSpeaker) return true;
-        const profiles = buildSpeakerProfiles(parseTranscript(meeting.transcript).segments);
+        const profiles = buildSpeakerProfiles(parseTranscript(meeting.transcript || '').segments);
         return profiles.some((profile) =>
-          profile.name.toLowerCase().includes(normalizedSpeaker)
+          profile.name?.toLowerCase().includes(normalizedSpeaker) ?? false
         );
       })();
 
@@ -136,9 +146,9 @@ export default function SearchPage() {
         : true;
       const dateMatch = (() => {
         if (!startDate && !endDate) return true;
-        const createdAt = new Date(recording.created_at).getTime();
-        const start = startDate ? new Date(startDate).getTime() : -Infinity;
-        const end = endDate ? new Date(endDate).getTime() + 86400000 : Infinity;
+        const createdAt = safeDate(recording.created_at).getTime();
+        const start = startDate ? safeDate(startDate).getTime() : -Infinity;
+        const end = endDate ? safeDate(endDate).getTime() + 86400000 : Infinity;
         return createdAt >= start && createdAt <= end;
       })();
       return (titleMatch || transcriptMatch) && dateMatch;
@@ -262,15 +272,15 @@ export default function SearchPage() {
                             <h4 className="font-semibold line-clamp-1">{highlightText(meeting.title)}</h4>
                           </div>
                           <p className="text-xs text-muted-foreground">
-                            {new Date(meeting.created_at).toLocaleString()}
+                            {safeDate(meeting.created_at).toLocaleString()}
                           </p>
                         </div>
                         <Badge variant="secondary">会议</Badge>
                       </div>
                       <p className="text-sm text-muted-foreground line-clamp-2">
-                        {highlightText(meeting.summary || parseTranscript(meeting.transcript).text || '暂无内容预览')}
+                        {highlightText(meeting.summary || parseTranscript(meeting.transcript || '').text || '暂无内容预览')}
                       </p>
-                      {meeting.tags.length > 0 && (
+                      {meeting.tags && meeting.tags.length > 0 && (
                         <div className="flex flex-wrap gap-2">
                           {meeting.tags.map((tag) => {
                             const label = splitTagName(tag).label || tag;
@@ -309,7 +319,7 @@ export default function SearchPage() {
                             <h4 className="font-semibold line-clamp-1">{highlightText(recording.title)}</h4>
                           </div>
                       <p className="text-xs text-muted-foreground">
-                        {new Date(recording.created_at).toLocaleString()}
+                        {safeDate(recording.created_at).toLocaleString()}
                       </p>
                         </div>
                         <Badge variant={recording.transcription_status === 'completed' ? 'default' : 'secondary'}>

@@ -12,13 +12,13 @@ use services::service_discovery::ServiceDiscovery;
 use recorder::AudioRecorder;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use sysinfo::System;
 use std::io::Cursor;
 use std::time::Duration;
-use tauri::Emitter;
 use tauri::Manager;
+use tauri::api::path;
 
 // Single global recorder (simpler design)
 static GLOBAL_RECORDER: once_cell::sync::Lazy<Mutex<Option<AudioRecorder>>> =
@@ -100,7 +100,7 @@ fn start_audio_monitor(app: tauri::AppHandle) {
                 recorder_guard.as_ref().map(|recorder| recorder.get_audio_level() as f64).unwrap_or(0.0)
             };
 
-            let _ = app.emit("audio-level", level);
+            let _ = app.emit_all("audio-level", level);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     });
@@ -399,16 +399,16 @@ fn start_meeting_monitor(app: tauri::AppHandle) {
                 let mut state = MEETING_MONITOR_STATE.lock().unwrap();
                 match (&detected, &*state) {
                     (Some(event), None) => {
-                        let _ = app.emit("meeting-detected", event);
+                        let _ = app.emit_all("meeting-detected", event);
                         *state = Some(event.clone());
                     }
                     (Some(event), Some(existing)) if event != existing => {
-                        let _ = app.emit("meeting-ended", existing);
-                        let _ = app.emit("meeting-detected", event);
+                        let _ = app.emit_all("meeting-ended", existing);
+                        let _ = app.emit_all("meeting-detected", event);
                         *state = Some(event.clone());
                     }
                     (None, Some(existing)) => {
-                        let _ = app.emit("meeting-ended", existing);
+                        let _ = app.emit_all("meeting-ended", existing);
                         *state = None;
                     }
                     _ => {}
@@ -499,7 +499,7 @@ async fn list_audio_devices() -> Result<Vec<String>, String> {
 async fn start_recording(session_id: String, app: tauri::AppHandle) -> Result<(), String> {
     // Stop any existing recording first
     {
-        let mut recorder_guard = GLOBAL_RECORDER.lock().unwrap();
+        let recorder_guard = GLOBAL_RECORDER.lock().unwrap();
         let id_guard = RECORDING_ID.lock().unwrap();
 
         if recorder_guard.is_some() {
@@ -546,10 +546,8 @@ fn stop_recording_internal(app: &tauri::AppHandle) -> Result<String, String> {
         let session_id = id_guard.take().unwrap_or_default();
         let audio_data = recorder.stop().map_err(|e| e.to_string())?;
 
-        let base_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|e: tauri::Error| e.to_string())?;
+        let base_dir = path::app_data_dir(&app.config())
+            .ok_or("Failed to get app data directory")?;
         let recordings_dir = base_dir.join("recordings");
         std::fs::create_dir_all(&recordings_dir).map_err(|e| e.to_string())?;
 
@@ -1133,14 +1131,6 @@ async fn generate_llm_content(prompt: String, llm_url: String) -> Result<String,
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_log::Builder::default().targets([
-            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir { file_name: None }),
-            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Webview),
-        ]).build())
         .invoke_handler(tauri::generate_handler![
             discover_local_services,
             get_meetings,
