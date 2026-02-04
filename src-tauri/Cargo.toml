@@ -1,0 +1,39 @@
+[package]
+name = "meeting-assistant"
+version = "1.0.0"
+description = "Local Meeting Assistant with Tauri + SQLite"
+authors = ["you"]
+license = ""
+repository = ""
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.0", features = [] }
+tauri-plugin-dialog = "2.0"
+tauri-plugin-shell = "2.0"
+tauri-plugin-fs = "2.0"
+tauri-plugin-log = "2.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", features = ["json", "multipart"] }
+cpal = "0.15"
+anyhow = "1.0"
+base64 = "0.22"
+thiserror = "1.0"
+chrono = "0.4"
+once_cell = "1.19"
+uuid = { version = "1.6", features = ["v4"] }
+async-trait = "0.1"
+sysinfo = "0.30"
+hound = "3.5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cocoa = "0.25"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
