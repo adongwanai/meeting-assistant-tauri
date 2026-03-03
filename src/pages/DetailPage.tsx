@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { actionService, meetingService, settingsService } from '../services';
+import { open } from '@tauri-apps/api/dialog';
+import { writeTextFile } from '@tauri-apps/api/fs';
 import { join } from '@tauri-apps/api/path';
-import { open } from '@tauri-apps/plugin-dialog';
-import { writeFile } from '@tauri-apps/plugin-fs';
 import { Button } from '../components/ui/button';
 import { Card, CardHeader, CardTitle, CardContent } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
@@ -11,7 +11,7 @@ import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { EmptyState, ProgressBar, Modal, TranscriptDisplay, SpeakerBadge, Tag as TagBadge } from '../components';
-import { useTagsStore } from '../store';
+import { useMeetingsStore, useTagsStore } from '../store';
 import { recommendTags, splitTagName } from '../lib/tagging';
 import {
   applySpeakerProfiles,
@@ -20,10 +20,10 @@ import {
   getSegmentSpeaker,
   getSegmentText,
   getSegmentTime,
-  parseTranscript,
   type SpeakerProfile,
 } from '../lib/transcript';
-import { generateMeetingSummary } from '../lib/llmSummary';
+import { generateMeetingSummary, normalizeSummary, parseSummaryResponse } from '../lib/llmSummary';
+import { useParsedTranscript } from '../hooks/useParsedTranscript';
 import type { ActionItem } from '../types';
 import {
   ArrowLeft,
@@ -43,6 +43,7 @@ export default function DetailPage() {
   const navigate = useNavigate();
   const [meeting, setMeeting] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [generatingSummary, setGeneratingSummary] = useState(false);
   const [generatingKeypoints, setGeneratingKeypoints] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -72,13 +73,10 @@ export default function DetailPage() {
   const [tagDialogOpen, setTagDialogOpen] = useState(false);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
 
-  const parsedTranscript = useMemo(
-    () => parseTranscript(meeting?.transcript ?? ''),
-    [meeting?.transcript]
-  );
+  const { segments: parsedSegments, text: parsedText } = useParsedTranscript(meeting?.transcript ?? '');
   const displayTranscript = useMemo(
-    () => parsedTranscript.text || meeting?.transcript || '',
-    [parsedTranscript.text, meeting?.transcript]
+    () => parsedText || meeting?.transcript || '',
+    [parsedText, meeting?.transcript]
   );
 
   const sanitizeFileName = (value: string) => value.replace(/[\\/:*?"<>|]/g, '_');
@@ -103,10 +101,34 @@ export default function DetailPage() {
     const folderPath = await selectExportFolder();
     if (!folderPath) return null;
     const filePath = await join(folderPath, fileName);
-    const data = new TextEncoder().encode(content);
-    await writeFile(filePath, data);
+    await writeTextFile(filePath, content);
     return filePath;
   };
+
+  const keypointsList = useMemo(() => {
+    if (!meeting?.keypoints) return [] as string[];
+    const parsed = parseJsonArray<string>(meeting.keypoints);
+    if (parsed) return parsed;
+    return meeting.keypoints
+      .split('\n')
+      .map((line: string) => line.replace(/^[-*\d.\s]+/, '').trim())
+      .filter(Boolean);
+  }, [meeting?.keypoints]);
+
+  const summaryText = useMemo(() => {
+    if (!meeting?.summary) return '';
+    const parsed = parseSummaryResponse(meeting.summary);
+    if (parsed) {
+      const normalized = normalizeSummary(parsed, meeting.summary);
+      return normalized.overview || normalized.raw || '';
+    }
+    return meeting.summary;
+  }, [meeting?.summary]);
+
+  const keypointsText = useMemo(() => {
+    if (keypointsList.length > 0) return keypointsList.join('\n');
+    return meeting?.keypoints || '';
+  }, [keypointsList, meeting?.keypoints]);
 
   const buildMarkdown = (target: any) => `# ${target.title}
 
@@ -114,10 +136,10 @@ export default function DetailPage() {
 ${displayTranscript}
 
 ## 全文总结
-${target.summary || '暂无'}
+${summaryText || '暂无'}
 
 ## 关键要点
-${target.keypoints || '暂无'}
+${keypointsText || '暂无'}
 
 ## 标签
 ${target.tags?.length ? target.tags.join(', ') : '暂无'}
@@ -145,11 +167,11 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
     </div>
     <div class="section">
       <h2>全文总结</h2>
-      <pre>${escapeHtml(target.summary || '暂无')}</pre>
+      <pre>${escapeHtml(summaryText || '暂无')}</pre>
     </div>
     <div class="section">
       <h2>关键要点</h2>
-      <pre>${escapeHtml(target.keypoints || '暂无')}</pre>
+      <pre>${escapeHtml(keypointsText || '暂无')}</pre>
     </div>
     <div class="section">
       <h2>标签</h2>
@@ -195,13 +217,13 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
     }
   };
 
-  const stripCodeFence = (content: string) => {
+  function stripCodeFence(content: string) {
     const trimmed = content.trim();
     const match = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
     return match ? match[1].trim() : trimmed;
-  };
+  }
 
-  const parseJsonArray = <T,>(content: string): T[] | null => {
+  function parseJsonArray<T>(content: string): T[] | null {
     const sanitized = stripCodeFence(content);
     try {
       const parsed = JSON.parse(sanitized);
@@ -210,7 +232,7 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
       return null;
     }
     return null;
-  };
+  }
 
   const formatDuration = (seconds: number) => {
     const totalSeconds = Math.max(0, Math.floor(seconds));
@@ -329,41 +351,47 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
     }
   };
 
-  const keypointsList = useMemo(() => {
-    if (!meeting?.keypoints) return [] as string[];
-    const parsed = parseJsonArray<string>(meeting.keypoints);
-    if (parsed) return parsed;
-    return meeting.keypoints
-      .split('\n')
-      .map((line: string) => line.replace(/^[-*\d.\s]+/, '').trim())
-      .filter(Boolean);
-  }, [meeting?.keypoints]);
-
+  const { meetings } = useMeetingsStore();
 
   useEffect(() => {
-    if (id) {
-      meetingService.getById(Number(id))
-        .then((data) => {
-          setMeeting(data);
-          setTitleDraft(data.title);
-          setSelectedTags(data.tags || []);
-          setLoading(false);
-        })
-        .catch(() => setLoading(false));
+    if (!id) return;
+    const meetingId = Number(id);
+    const cached = meetings.find((item) => item.id === meetingId) || null;
+    if (cached) {
+      setMeeting(cached);
+      setTitleDraft(cached.title);
+      setSelectedTags(cached.tags || []);
+      setLoading(false);
+      setDetailLoading(true);
+    } else {
+      setLoading(true);
     }
-  }, [id]);
+    meetingService.getById(meetingId)
+      .then((data) => {
+        setMeeting(data);
+        setTitleDraft(data.title);
+        setSelectedTags(data.tags || []);
+        setLoading(false);
+        setDetailLoading(false);
+      })
+      .catch((error) => {
+        console.error(error);
+        setLoading(false);
+        setDetailLoading(false);
+      });
+  }, [id, meetings]);
 
   useEffect(() => {
     fetchTags();
   }, [fetchTags]);
 
   useEffect(() => {
-    if (!parsedTranscript.segments.length) {
+    if (!parsedSegments.length) {
       setSpeakerProfiles([]);
       return;
     }
-    setSpeakerProfiles(buildSpeakerProfiles(parsedTranscript.segments));
-  }, [parsedTranscript.segments]);
+    setSpeakerProfiles(buildSpeakerProfiles(parsedSegments));
+  }, [parsedSegments]);
 
   useEffect(() => {
     if (!meeting?.id) return;
@@ -602,15 +630,17 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
               <CardTitle className="text-lg flex items-center gap-2">
                 <FileText className="h-5 w-5 text-primary" /> 转录文本
               </CardTitle>
+              {detailLoading && (
+                <span className="text-xs text-muted-foreground">正在加载完整转录...</span>
+              )}
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => {
-                  const parsed = parseTranscript(meeting.transcript);
-                  if (parsed.segments.length) {
-                    const profiles = buildSpeakerProfiles(parsed.segments);
+                  if (parsedSegments.length) {
+                    const profiles = buildSpeakerProfiles(parsedSegments);
                     const profileMap = new Map(profiles.map((profile) => [profile.id, profile]));
-                    const segments = parsed.segments.map((segment, index) => {
+                    const segments = parsedSegments.map((segment, index) => {
                       const speakerId = getSegmentSpeaker(segment) || 'speaker_0';
                       const profile = profileMap.get(speakerId);
                       return {
@@ -696,9 +726,9 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
             </CardHeader>
             <CardContent>
               {generatingSummary && <ProgressBar progress={50} className="mb-4" label="正在分析内容..." />}
-              {meeting.summary ? (
+              {summaryText ? (
                 <div className="prose prose-sm dark:prose-invert max-w-none text-muted-foreground p-3 bg-secondary/20 rounded-lg border">
-                  {meeting.summary}
+                  {summaryText}
                 </div>
               ) : (
                 <div className="text-center py-8 text-muted-foreground border-2 border-dashed rounded-lg">

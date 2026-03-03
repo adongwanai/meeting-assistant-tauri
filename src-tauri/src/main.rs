@@ -12,10 +12,13 @@ use services::service_discovery::ServiceDiscovery;
 use recorder::AudioRecorder;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
+use base64::engine::general_purpose;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
+use simplelog::{ConfigBuilder, LevelFilter, WriteLogger};
 use sysinfo::System;
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::time::Duration;
 use tauri::Manager;
 use tauri::api::path;
@@ -36,6 +39,27 @@ static MEETING_MONITOR_CONFIG: once_cell::sync::Lazy<Mutex<MeetingDetectionConfi
     once_cell::sync::Lazy::new(|| Mutex::new(MeetingDetectionConfig::default()));
 static MEETING_MONITOR_STATE: once_cell::sync::Lazy<Mutex<Option<MeetingDetectionEvent>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(None));
+
+fn init_logging(app: &tauri::App) -> std::path::PathBuf {
+    let log_dir = app
+        .path_resolver()
+        .app_log_dir()
+        .or_else(|| app.path_resolver().app_data_dir().map(|dir| dir.join("logs")))
+        .unwrap_or_else(|| std::env::temp_dir().join("meeting-assistant-logs"));
+
+    let _ = std::fs::create_dir_all(&log_dir);
+    let log_path = log_dir.join("meeting-assistant.log");
+
+    if let Ok(file) = std::fs::File::create(&log_path) {
+        let mut config_builder = ConfigBuilder::new();
+        let _ = config_builder.set_time_offset_to_local();
+        let config = config_builder.build();
+        let _ = WriteLogger::init(LevelFilter::Info, config, file);
+        log::info!("Logger initialized");
+    }
+
+    log_path
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MeetingDetectionConfig {
@@ -435,6 +459,12 @@ async fn get_meetings() -> Result<Vec<models::Meeting>, String> {
 }
 
 #[tauri::command]
+async fn get_meetings_overview() -> Result<Vec<models::Meeting>, String> {
+    let db = Database::new().map_err(|e| e.to_string())?;
+    db.get_meeting_overviews().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_meeting(id: i64) -> Result<models::Meeting, String> {
     let db = Database::new().map_err(|e| e.to_string())?;
     db.get_meeting(id).map_err(|e| e.to_string())
@@ -463,6 +493,18 @@ async fn search_meetings(query: String) -> Result<Vec<models::Meeting>, String> 
 async fn get_recordings() -> Result<Vec<models::Recording>, String> {
     let db = Database::new().map_err(|e| e.to_string())?;
     db.get_all_recordings().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_recordings_overview() -> Result<Vec<models::Recording>, String> {
+    let db = Database::new().map_err(|e| e.to_string())?;
+    db.get_recording_overviews().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn log_event(message: String) {
+    log::info!("{}", message);
+    println!("{}", message);
 }
 
 #[tauri::command]
@@ -769,7 +811,7 @@ async fn transcribe_audio(
         let end = ((chunk_index + 1) * chunk_samples).min(samples.len());
         let chunk_bytes = build_wav_bytes(&samples[start..end], sample_rate, channels)?;
 
-        match call_asr_service(&asr_url, chunk_bytes, &file_name, false).await {
+        match call_asr_service(&asr_url, chunk_bytes, &file_name, true).await {
             Ok(chunk_text) => {
                 let chunk_text = chunk_text.trim();
                 if !chunk_text.is_empty() {
@@ -871,6 +913,49 @@ fn build_wav_bytes(samples: &[i16], sample_rate: u32, channels: u16) -> Result<V
     Ok(cursor.into_inner())
 }
 
+fn normalize_loose_json(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return None;
+    }
+
+    let mut result = String::with_capacity(trimmed.len());
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+
+    for ch in trimmed.chars() {
+        if escape {
+            result.push(ch);
+            escape = false;
+            continue;
+        }
+        if ch == '\\' {
+            result.push(ch);
+            escape = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            result.push(ch);
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            result.push('"');
+            continue;
+        }
+        result.push(ch);
+    }
+
+    let normalized = result
+        .replace(": None", ": null")
+        .replace(": True", ": true")
+        .replace(": False", ": false");
+
+    Some(normalized)
+}
+
 async fn call_asr_service(
     asr_url: &str,
     audio_bytes: Vec<u8>,
@@ -905,38 +990,47 @@ async fn call_asr_service(
         return Err(format!("ASR service returned error: {} - {}", status, response_text));
     }
 
+    let mut normalized_text = response_text.clone();
     let result: serde_json::Value = match serde_json::from_str(&response_text) {
         Ok(value) => value,
         Err(_) => {
-            return Ok(response_text);
+            if let Some(normalized) = normalize_loose_json(&response_text) {
+                if let Ok(value) = serde_json::from_str(&normalized) {
+                    normalized_text = normalized;
+                    value
+                } else {
+                    return Ok(response_text);
+                }
+            } else {
+                return Ok(response_text);
+            }
         }
     };
 
-    let has_segments = result
-        .get("segments")
-        .and_then(|value| value.as_array())
-        .map(|segments| !segments.is_empty())
-        .unwrap_or(false)
-        || result
-            .get("utterances")
+    let has_array = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
             .and_then(|value| value.as_array())
             .map(|segments| !segments.is_empty())
             .unwrap_or(false)
-        || result
-            .get("results")
-            .and_then(|value| value.as_array())
-            .map(|segments| !segments.is_empty())
-            .unwrap_or(false)
-        || result
-            .get("items")
-            .and_then(|value| value.as_array())
-            .map(|segments| !segments.is_empty())
-            .unwrap_or(false)
-        || result
-            .get("conversation")
-            .and_then(|value| value.as_array())
-            .map(|segments| !segments.is_empty())
-            .unwrap_or(false)
+    };
+
+    let has_segments_in = |value: &serde_json::Value| {
+        has_array(value, "segments")
+            || has_array(value, "utterances")
+            || has_array(value, "results")
+            || has_array(value, "items")
+            || has_array(value, "conversation")
+            || has_array(value, "conversation_list")
+            || has_array(value, "conversationList")
+            || has_array(value, "speaker_segments")
+            || has_array(value, "diarization")
+    };
+
+    let has_segments = has_segments_in(&result)
+        || result.get("data").map(has_segments_in).unwrap_or(false)
+        || result.get("result").map(has_segments_in).unwrap_or(false)
+        || result.get("output").map(has_segments_in).unwrap_or(false)
         || result.as_array().map(|segments| !segments.is_empty()).unwrap_or(false);
 
     fn join_segments(segments: &[serde_json::Value]) -> String {
@@ -971,28 +1065,29 @@ async fn call_asr_service(
         if let Some(text) = value.pointer("/data/text").and_then(|value| value.as_str()) {
             return Some(text.to_string());
         }
-        if let Some(segments) = value.get("segments").and_then(|value| value.as_array()) {
-            let joined = join_segments(segments);
-            if !joined.is_empty() {
-                return Some(joined);
+        for key in [
+            "segments",
+            "utterances",
+            "results",
+            "items",
+            "conversation",
+            "conversation_list",
+            "conversationList",
+            "speaker_segments",
+            "diarization",
+        ] {
+            if let Some(items) = value.get(key).and_then(|value| value.as_array()) {
+                let joined = join_segments(items);
+                if !joined.is_empty() {
+                    return Some(joined);
+                }
             }
         }
-        if let Some(utterances) = value.get("utterances").and_then(|value| value.as_array()) {
-            let joined = join_segments(utterances);
-            if !joined.is_empty() {
-                return Some(joined);
-            }
-        }
-        if let Some(results) = value.get("results").and_then(|value| value.as_array()) {
-            let joined = join_segments(results);
-            if !joined.is_empty() {
-                return Some(joined);
-            }
-        }
-        if let Some(items) = value.get("items").and_then(|value| value.as_array()) {
-            let joined = join_segments(items);
-            if !joined.is_empty() {
-                return Some(joined);
+        for key in ["data", "result", "output"] {
+            if let Some(nested) = value.get(key) {
+                if let Some(text) = extract_text(nested) {
+                    return Some(text);
+                }
             }
         }
         if let Some(array_value) = value.as_array() {
@@ -1005,11 +1100,11 @@ async fn call_asr_service(
     }
 
     if return_structured && has_segments {
-        return Ok(response_text);
+        return Ok(normalized_text);
     }
 
     let transcript = extract_text(&result)
-        .unwrap_or_else(|| response_text.clone());
+        .unwrap_or_else(|| normalized_text.clone());
     Ok(transcript)
 }
 
@@ -1055,6 +1150,107 @@ async fn read_audio_file(file_path: String) -> Result<String, String> {
     let base64_string = general_purpose::STANDARD.encode(&file_contents);
 
     Ok(base64_string)
+}
+
+#[tauri::command]
+fn get_audio_file_size(file_path: String) -> Result<u64, String> {
+    let metadata = std::fs::metadata(&file_path)
+        .map_err(|e| format!("Failed to read file metadata {}: {}", file_path, e))?;
+    Ok(metadata.len())
+}
+
+#[tauri::command]
+fn read_audio_file_chunk(file_path: String, offset: u64, length: u64) -> Result<String, String> {
+    let mut file = std::fs::File::open(&file_path)
+        .map_err(|e| format!("Failed to open audio file {}: {}", file_path, e))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("Failed to seek audio file {}: {}", file_path, e))?;
+
+    let mut buffer = vec![0u8; length as usize];
+    let bytes_read = file
+        .read(&mut buffer)
+        .map_err(|e| format!("Failed to read audio file {}: {}", file_path, e))?;
+    buffer.truncate(bytes_read);
+
+    let base64_string = general_purpose::STANDARD.encode(&buffer);
+    Ok(base64_string)
+}
+
+#[tauri::command]
+async fn get_audio_duration(file_path: String) -> Result<f64, String> {
+    use std::path::Path;
+    use symphonia::core::codecs::DecoderOptions;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    if !Path::new(&file_path).exists() {
+        return Err(format!("Audio file not found: {}", file_path));
+    }
+
+    let file = std::fs::File::open(&file_path)
+        .map_err(|e| format!("Failed to open audio file {}: {}", file_path, e))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = Path::new(&file_path).extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| format!("Failed to probe audio file: {}", e))?;
+    let mut format = probed.format;
+    let track = format
+        .default_track()
+        .ok_or_else(|| "No default audio track".to_string())?;
+    let track_id = track.id;
+    let codec_params = track.codec_params.clone();
+
+    if let Some(n_frames) = codec_params.n_frames {
+        if let Some(sample_rate) = codec_params.sample_rate {
+            if sample_rate > 0 {
+                return Ok(n_frames as f64 / sample_rate as f64);
+            }
+        }
+    }
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&codec_params, &DecoderOptions::default())
+        .map_err(|e| format!("Failed to create decoder: {}", e))?;
+
+    let sample_rate = codec_params.sample_rate.unwrap_or(0) as f64;
+    if sample_rate == 0.0 {
+        return Err("Missing sample rate".to_string());
+    }
+
+    let mut total_frames: u64 = 0;
+    loop {
+        match format.next_packet() {
+            Ok(packet) => {
+                if packet.track_id() != track_id {
+                    continue;
+                }
+                if let Ok(audio_buf) = decoder.decode(&packet) {
+                    total_frames += audio_buf.frames() as u64;
+                }
+            }
+            Err(err) => {
+                if matches!(err, symphonia::core::errors::Error::IoError(_)) {
+                    break;
+                }
+                if let symphonia::core::errors::Error::ResetRequired = err {
+                    decoder = symphonia::default::get_codecs()
+                        .make(&codec_params, &DecoderOptions::default())
+                        .map_err(|e| format!("Failed to reset decoder: {}", e))?;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+
+    Ok(total_frames as f64 / sample_rate)
 }
 
 // LLM Commands
@@ -1131,18 +1327,26 @@ async fn generate_llm_content(prompt: String, llm_url: String) -> Result<String,
 
 fn main() {
     tauri::Builder::default()
+        .setup(|app| {
+            let log_path = init_logging(app);
+            println!("Log file: {}", log_path.display());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             discover_local_services,
             get_meetings,
+            get_meetings_overview,
             get_meeting,
             save_meeting,
             delete_meeting,
             search_meetings,
             get_recordings,
+            get_recordings_overview,
             get_recording,
             save_recording,
             delete_recording,
             update_transcription,
+            log_event,
             list_audio_devices,
             start_recording,
             stop_recording,
@@ -1172,6 +1376,9 @@ fn main() {
             generate_llm_content,
             prepare_audio_file,
             read_audio_file,
+            get_audio_file_size,
+            read_audio_file_chunk,
+            get_audio_duration,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

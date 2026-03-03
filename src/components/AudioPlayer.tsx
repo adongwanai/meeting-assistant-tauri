@@ -1,7 +1,8 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useMemo, useRef, useState, useEffect } from 'react';
 import { Play, Pause, AlertCircle } from 'lucide-react';
 import { Button } from './ui/button';
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/tauri';
+import { readBinaryFile } from '@tauri-apps/api/fs';
 
 interface AudioPlayerProps {
   src?: string;
@@ -21,6 +22,16 @@ export default function AudioPlayer({ src: initialSrc, filePath, className, auto
   const objectUrlRef = useRef<string | null>(null);
   const [pendingPlay, setPendingPlay] = useState(false);
   const [hasLoaded, setHasLoaded] = useState(false);
+  const [useFileSrc, setUseFileSrc] = useState(false);
+  const fileSrc = useMemo(() => {
+    if (!filePath) return null;
+    try {
+      return convertFileSrc(filePath);
+    } catch (error) {
+      console.error('convertFileSrc failed:', error);
+      return null;
+    }
+  }, [filePath]);
 
   const getAudioMimeType = (path?: string) => {
     if (!path) return 'audio/wav';
@@ -51,6 +62,7 @@ export default function AudioPlayer({ src: initialSrc, filePath, className, auto
     setLoading(false);
     setHasLoaded(false);
     setPendingPlay(false);
+    setUseFileSrc(false);
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
@@ -62,22 +74,72 @@ export default function AudioPlayer({ src: initialSrc, filePath, className, auto
 
     const loadAudio = async () => {
       if (!filePath) return;
+      if (useFileSrc && fileSrc) {
+        if (objectUrlRef.current) {
+          URL.revokeObjectURL(objectUrlRef.current);
+          objectUrlRef.current = null;
+        }
+        if (active) {
+          setDataUrl(fileSrc);
+          setHasLoaded(true);
+          setLoading(false);
+          setError(null);
+        }
+        return;
+      }
       setLoading(true);
       setError(null);
 
       try {
         console.log('Loading audio file:', filePath);
+        invoke('log_event', { message: `[audio] load start: ${filePath}` }).catch(() => undefined);
 
-        const base64 = await invoke<string>('read_audio_file', { filePath });
         const mimeType = getAudioMimeType(filePath);
+        const maxChunkSize = 50 * 1024 * 1024;
+        const fileSize = await invoke<number>('get_audio_file_size', { filePath });
+        invoke('log_event', { message: `[audio] file size: ${fileSize} bytes` })
+          .catch(() => undefined);
 
-        const binary = atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i += 1) {
-          bytes[i] = binary.charCodeAt(i);
+        if (fileSize > maxChunkSize) {
+          const chunks: ArrayBuffer[] = [];
+          let offset = 0;
+          while (offset < fileSize) {
+            const length = Math.min(maxChunkSize, fileSize - offset);
+            const chunkBase64 = await invoke<string>('read_audio_file_chunk', {
+              filePath,
+              offset,
+              length,
+            });
+            const chunkBinary = atob(chunkBase64);
+            const chunkBytes = new Uint8Array(chunkBinary.length);
+            for (let i = 0; i < chunkBinary.length; i += 1) {
+              chunkBytes[i] = chunkBinary.charCodeAt(i);
+            }
+            chunks.push(chunkBytes.buffer);
+            offset += length;
+            invoke('log_event', { message: `[audio] chunk ${offset}/${fileSize}` })
+              .catch(() => undefined);
+          }
+          const chunkBlobUrl = URL.createObjectURL(new Blob(chunks, { type: mimeType }));
+          if (objectUrlRef.current) {
+            URL.revokeObjectURL(objectUrlRef.current);
+          }
+          objectUrlRef.current = chunkBlobUrl;
+          if (active) {
+            setDataUrl(chunkBlobUrl);
+            setHasLoaded(true);
+            setLoading(false);
+            invoke('log_event', { message: '[audio] blob ready (chunked)' })
+              .catch(() => undefined);
+          }
+          return;
         }
 
-        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+        const fileBuffer = await readBinaryFile(filePath);
+        invoke('log_event', { message: `[audio] readBinaryFile ok (${fileBuffer.length} bytes)` })
+          .catch(() => undefined);
+
+        const blobUrl = URL.createObjectURL(new Blob([new Uint8Array(fileBuffer).buffer], { type: mimeType }));
 
         if (objectUrlRef.current) {
           URL.revokeObjectURL(objectUrlRef.current);
@@ -88,11 +150,31 @@ export default function AudioPlayer({ src: initialSrc, filePath, className, auto
           setDataUrl(blobUrl);
           setHasLoaded(true);
           setLoading(false);
+          invoke('log_event', { message: '[audio] blob ready' }).catch(() => undefined);
           console.log('Audio loaded successfully');
         }
       } catch (err) {
         console.error('Failed to load audio file:', err);
         const errorMessage = err instanceof Error ? err.message : String(err);
+        invoke('log_event', { message: `[audio] load failed: ${errorMessage}` }).catch(() => undefined);
+
+        if (fileSrc && !useFileSrc) {
+          invoke('log_event', { message: `[audio] fallback to asset: ${fileSrc}` })
+            .catch(() => undefined);
+          if (objectUrlRef.current) {
+            URL.revokeObjectURL(objectUrlRef.current);
+            objectUrlRef.current = null;
+          }
+          if (active) {
+            setUseFileSrc(true);
+            setDataUrl(fileSrc);
+            setHasLoaded(true);
+            setLoading(false);
+            setError(null);
+            setPendingPlay(true);
+          }
+          return;
+        }
 
         // Provide user-friendly error messages in Chinese
         let userMessage = '加载失败';
@@ -130,7 +212,8 @@ export default function AudioPlayer({ src: initialSrc, filePath, className, auto
   }, [filePath, autoLoad, pendingPlay, hasLoaded]);
 
   useEffect(() => {
-    if (!pendingPlay || !dataUrl) return;
+    const resolvedSrc = dataUrl || initialSrc || null;
+    if (!pendingPlay || !resolvedSrc) return;
     if (!audioRef.current) return;
 
     const playPromise = audioRef.current.play();
@@ -145,10 +228,10 @@ export default function AudioPlayer({ src: initialSrc, filePath, className, auto
     } else {
       setPendingPlay(false);
     }
-  }, [pendingPlay, dataUrl]);
+  }, [pendingPlay, dataUrl, initialSrc]);
 
   // Use dataUrl if available, otherwise fallback to initialSrc
-  const currentSrc = dataUrl || initialSrc;
+  const currentSrc = dataUrl || initialSrc || null;
 
   // Reset/reload when src changes (for non-file path usage)
   useEffect(() => {
@@ -240,8 +323,10 @@ export default function AudioPlayer({ src: initialSrc, filePath, className, auto
               onTimeUpdate={handleTimeUpdate}
               onLoadedMetadata={handleLoadedMetadata}
               onError={(e) => {
-                const error = e.currentTarget.error;
-                console.error("Audio playback error:", error, "Src:", currentSrc);
+                const mediaError = e.currentTarget.error;
+                console.error("Audio playback error:", mediaError, "Src:", currentSrc);
+                invoke('log_event', { message: `[audio] playback error: ${mediaError?.code ?? 'unknown'}` })
+                  .catch(() => undefined);
                 setError('播放失败');
               }}
               onEnded={() => setIsPlaying(false)}

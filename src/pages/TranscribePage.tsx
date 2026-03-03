@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { recordingService, settingsService, meetingService, llmService } from '../services';
+import { recordingService, settingsService, meetingService } from '../services';
+import { useRecordingsStore } from '../store';
 import { Button } from '../components/ui/button';
 import { Card, CardHeader, CardTitle, CardContent } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
@@ -9,12 +10,17 @@ import { Input } from '../components/ui/input';
 import { ProgressBar, TranscriptDisplay, SpeakerBadge } from '../components';
 import { ArrowLeft, Mic, FileText, CheckCircle2, AlertCircle, Copy, Play, Download } from 'lucide-react';
 import { applySpeakerProfiles, buildSpeakerProfiles, parseTranscript, type SpeakerProfile } from '../lib/transcript';
+import { generateMeetingSummary } from '../lib/llmSummary';
+import { useParsedTranscript } from '../hooks/useParsedTranscript';
 
 export default function TranscribePage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const location = useLocation();
+  const { recordings } = useRecordingsStore();
   const [recording, setRecording] = useState<any>(null);
+  const [recordingLoading, setRecordingLoading] = useState(true);
+  const [recordingError, setRecordingError] = useState('');
   const [transcribing, setTranscribing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [transcript, setTranscript] = useState<string | null>(null);
@@ -53,7 +59,7 @@ export default function TranscribePage() {
     const params = new URLSearchParams(location.search);
     return params.get('auto') === '1';
   }, [location.search]);
-  const parsedTranscript = useMemo(() => parseTranscript(transcriptValue), [transcriptValue]);
+  const { segments: parsedSegments } = useParsedTranscript(transcriptValue);
 
   const formatDuration = (seconds: number) => {
     const totalSeconds = Math.max(0, Math.floor(seconds));
@@ -123,9 +129,28 @@ ${transcriptValue}
 
   useEffect(() => {
     if (id) {
-      recordingService.getById(Number(id)).then(setRecording).catch(console.error);
+      const recordId = Number(id);
+      const cached = recordings.find((item) => item.id === recordId) || null;
+      if (cached) {
+        setRecording(cached);
+        setRecordingLoading(true);
+      } else {
+        setRecording(null);
+        setRecordingLoading(true);
+      }
+      setRecordingError('');
+      recordingService.getById(recordId)
+        .then((data) => {
+          setRecording(data);
+          setRecordingLoading(false);
+        })
+        .catch((error) => {
+          console.error(error);
+          setRecordingError(String(error));
+          setRecordingLoading(false);
+        });
     }
-  }, [id]);
+  }, [id, recordings]);
 
   useEffect(() => {
     autoTranscribeRef.current = false;
@@ -139,12 +164,12 @@ ${transcriptValue}
   }, [recording, transcript]);
 
   useEffect(() => {
-    if (!parsedTranscript.segments.length) {
+    if (!parsedSegments.length) {
       setSpeakerProfiles([]);
       return;
     }
-    setSpeakerProfiles(buildSpeakerProfiles(parsedTranscript.segments));
-  }, [parsedTranscript.segments]);
+    setSpeakerProfiles(buildSpeakerProfiles(parsedSegments));
+  }, [parsedSegments]);
 
   useEffect(() => {
     if (!recording || transcribing || transcript !== null || autoTranscribeRef.current) return;
@@ -242,19 +267,17 @@ ${transcriptValue}
     try {
       const settings = await settingsService.get();
       const asrUrl = settings.asr_service_url || 'http://localhost:8000/asr';
+      const chunkingEnabled = settings.transcription_chunking_enabled === true
+        || settings.transcription_chunking_enabled === 'true';
       const rawChunkSeconds = Number(settings.transcription_chunk_seconds || 0) || 0;
-      const chunkSeconds = rawChunkSeconds > 0 ? rawChunkSeconds : undefined;
+      const chunkSeconds = chunkingEnabled && rawChunkSeconds > 0 ? rawChunkSeconds : undefined;
 
       // Simulate progress
       progressInterval = window.setInterval(() => {
         setProgress((p) => Math.min(90, p + 10));
       }, 500);
 
-      const result = await recordingService.transcribe(
-        Number(id),
-        asrUrl,
-        chunkSeconds
-      );
+      const result = await recordingService.transcribe(Number(id), asrUrl, chunkSeconds);
 
       if (progressInterval) {
         window.clearInterval(progressInterval);
@@ -264,8 +287,7 @@ ${transcriptValue}
 
       const updated = await refreshRecording(false);
       const transcriptText = result || updated?.transcript || '';
-      const parsedResult = parseTranscript(transcriptText);
-      const displayText = parsedResult.text || transcriptText;
+      const displayText = parseTranscript(transcriptText).text || transcriptText;
       const isStructured = transcriptText.trim().startsWith('{') || transcriptText.trim().startsWith('[');
       if (displayText) {
         if (isStructured) {
@@ -290,15 +312,17 @@ ${transcriptValue}
         setSummarizing(true);
         try {
           const llmUrl = settings.llm_service_url || 'http://localhost:8080/v1/chat/completions';
-          const summary = await llmService.generateSummary(displayText, llmUrl);
-          const normalized = summary.replace(/\s+/g, ' ').trim();
+          const summary = await generateMeetingSummary(transcriptText, llmUrl);
+          const overviewText = summary.overview || summary.raw || '';
+          const normalized = overviewText.replace(/\s+/g, ' ').trim();
           const title = autoUpdateTitle && normalized
             ? normalized.slice(0, 24)
             : recording?.title || '新会议';
           const meeting = {
             title,
             transcript: transcriptText,
-            summary,
+            summary: overviewText,
+            keypoints: summary.keyPoints.length ? JSON.stringify(summary.keyPoints) : '',
             tags: [],
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
@@ -411,14 +435,14 @@ ${transcriptValue}
     try {
       const settings = await settingsService.get();
       const llmUrl = settings.llm_service_url || 'http://localhost:8080/v1/chat/completions';
-
-      const displayText = parseTranscript(transcriptValue).text || transcriptValue;
-      const summary = await llmService.generateSummary(displayText, llmUrl);
+      const summary = await generateMeetingSummary(transcriptValue, llmUrl);
+      const overviewText = summary.overview || summary.raw || '';
       // Create meeting with summary
       const meeting = {
         title: recording?.title || '新会议',
         transcript: transcriptValue,
-        summary,
+        summary: overviewText,
+        keypoints: summary.keyPoints.length ? JSON.stringify(summary.keyPoints) : '',
         tags: [],
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -435,7 +459,11 @@ ${transcriptValue}
   if (!recording) {
     return (
       <div className="flex justify-center items-center h-screen">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
+        {recordingLoading ? (
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
+        ) : (
+          <div className="text-sm text-muted-foreground">加载失败：{recordingError || '录音不存在'}</div>
+        )}
       </div>
     );
   }
@@ -528,6 +556,10 @@ ${transcriptValue}
           <AlertCircle className="h-4 w-4" />
           {error}
         </div>
+      )}
+
+      {recordingLoading && (
+        <div className="text-sm text-muted-foreground">正在加载完整转录...</div>
       )}
 
       {transcriptValue && (

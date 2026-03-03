@@ -4,6 +4,7 @@ import { useMeetingsStore, useTagsStore } from '../store';
 import { EmptyState, SearchBox, Toast, Tag as TagBadge } from '../components';
 import type { Meeting, Recording } from '../types';
 import { buildSpeakerProfiles, parseTranscript, getSegmentSpeaker, getSegmentTime } from '../lib/transcript';
+import { normalizeSummary, parseSummaryResponse } from '../lib/llmSummary';
 import { splitTagName } from '../lib/tagging';
 import { SpeakerBadge } from '../components';
 import { meetingService, recordingService } from '../services';
@@ -120,12 +121,25 @@ export default function MeetingsPage() {
   };
 
   const getMeetingMeta = (meeting: Meeting) => {
+    const summaryText = meeting.summary?.trim() || '';
+    const parsedSummary = summaryText ? parseSummaryResponse(summaryText) : null;
+    const normalizedSummary = parsedSummary ? normalizeSummary(parsedSummary, summaryText) : null;
+    const previewSource = normalizedSummary?.overview || normalizedSummary?.raw || summaryText;
+    const preview = previewSource
+      ? previewSource.slice(0, 150)
+      : '等待触发会议总结';
+
+    if (!meeting.transcript) {
+      return {
+        preview,
+        speakerProfiles: [] as ReturnType<typeof buildSpeakerProfiles>,
+        duration: null,
+        speakerCount: null,
+      };
+    }
+
     const parsed = parseTranscript(meeting.transcript);
     const speakerProfiles = parsed.segments.length ? buildSpeakerProfiles(parsed.segments) : [];
-    const summaryText = meeting.summary?.trim();
-    const preview = summaryText
-      ? summaryText.slice(0, 150)
-      : '等待触发会议总结';
 
     let maxEnd = 0;
     const speakers = new Set<string>();

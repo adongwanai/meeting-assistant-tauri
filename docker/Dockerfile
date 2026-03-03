@@ -1,18 +1,18 @@
 # Use an image with Rust and Node.js pre-installed, or install them
-FROM node:20-bookworm AS node_base
-FROM rust:1-bookworm
+FROM node:20-bullseye AS node_base
+FROM rust:1-bullseye
 
 # 1. Optimize APT sources (Use Tsinghua Mirrors explicitly to avoid timeouts)
 RUN echo "Types: deb\n\
 URIs: http://mirrors.tuna.tsinghua.edu.cn/debian\n\
-Suites: bookworm bookworm-updates bookworm-backports\n\
-Components: main contrib non-free non-free-firmware\n\
+Suites: bullseye bullseye-updates\n\
+Components: main contrib non-free\n\
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\
 \n\
 Types: deb\n\
 URIs: http://mirrors.tuna.tsinghua.edu.cn/debian-security\n\
-Suites: bookworm-security\n\
-Components: main contrib non-free non-free-firmware\n\
+Suites: bullseye-security\n\
+Components: main contrib non-free\n\
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg" > /etc/apt/sources.list.d/debian.sources
 
 # 2. Install Node.js from the node image (Faster than curl/download)
@@ -34,6 +34,8 @@ RUN mkdir -p $HOME/.cargo && \
 RUN rm -rf /var/lib/apt/lists/* && \
     apt-get update && apt-get install -y \
     libwebkit2gtk-4.0-dev \
+    libjavascriptcoregtk-4.0-dev \
+    libsoup2.4-dev \
     build-essential \
     pkg-config \
     curl \

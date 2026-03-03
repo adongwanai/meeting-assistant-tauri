@@ -12,26 +12,29 @@ import HistoryPage from "./pages/HistoryPage";
 import SearchPage from "./pages/SearchPage";
 import SettingsPage from "./pages/SettingsPage";
 import MainLayout from "./components/MainLayout";
+import ErrorBoundary from "./components/ErrorBoundary";
 
 function App() {
   return (
     <BrowserRouter>
-      <MainLayout>
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/meetings" element={<MeetingsPage />} />
-          <Route path="/recordings" element={<RecordingsPage />} />
-          <Route path="/recording" element={<RecordingPage />} />
-          <Route path="/transcribe/:id" element={<TranscribePage />} />
-          <Route path="/detail/:id" element={<DetailPage />} />
-          <Route path="/actions" element={<ActionsPage />} />
-          <Route path="/templates" element={<TemplatesPage />} />
-          <Route path="/tags" element={<TagsPage />} />
-          <Route path="/history" element={<HistoryPage />} />
-          <Route path="/search" element={<SearchPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-        </Routes>
-      </MainLayout>
+      <ErrorBoundary>
+        <MainLayout>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/meetings" element={<MeetingsPage />} />
+            <Route path="/recordings" element={<RecordingsPage />} />
+            <Route path="/recording" element={<RecordingPage />} />
+            <Route path="/transcribe/:id" element={<TranscribePage />} />
+            <Route path="/detail/:id" element={<DetailPage />} />
+            <Route path="/actions" element={<ActionsPage />} />
+            <Route path="/templates" element={<TemplatesPage />} />
+            <Route path="/tags" element={<TagsPage />} />
+            <Route path="/history" element={<HistoryPage />} />
+            <Route path="/search" element={<SearchPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+          </Routes>
+        </MainLayout>
+      </ErrorBoundary>
     </BrowserRouter>
   );
 }

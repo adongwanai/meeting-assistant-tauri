@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { Meeting } from '../types';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/tauri';
 
 interface MeetingsState {
   meetings: Meeting[];
@@ -25,7 +25,7 @@ export const useMeetingsStore = create<MeetingsState>((set, get) => ({
   fetchMeetings: async () => {
     set({ loading: true, error: null });
     try {
-      const meetings = await invoke<Meeting[]>('get_meetings');
+      const meetings = await invoke<Meeting[]>('get_meetings_overview');
       set({ meetings, loading: false });
     } catch (error) {
       set({ error: String(error), loading: false });

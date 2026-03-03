@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/tauri';
 import { Recording } from '../types';
 
 interface RecordingsState {
@@ -24,7 +24,7 @@ export const useRecordingsStore = create<RecordingsState>((set, get) => ({
   fetchRecordings: async () => {
     set({ loading: true, error: null });
     try {
-      const recordings = await invoke<Recording[]>('get_recordings');
+      const recordings = await invoke<Recording[]>('get_recordings_overview');
       set({ recordings, loading: false });
     } catch (error) {
       set({ error: String(error), loading: false });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { settingsService } from '../services';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/tauri';
 import { emit } from '@tauri-apps/api/event';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -26,6 +26,7 @@ export default function SettingsPage() {
     auto_generate_summary: false,
     auto_update_title: true,
     auto_create_meeting: false,
+    transcription_chunking_enabled: false,
     transcription_chunk_seconds: 0,
   });
   const [discovering, setDiscovering] = useState(false);
@@ -46,6 +47,7 @@ export default function SettingsPage() {
         return fallback;
       };
       const chunkSeconds = Number(s.transcription_chunk_seconds || 0) || 0;
+      const chunkingEnabled = parseBool(s.transcription_chunking_enabled, chunkSeconds > 0);
       setSettings({
         asr_service_url: s.asr_service_url || 'http://localhost:8000/asr',
         llm_service_url: s.llm_service_url || 'http://localhost:8080/v1/chat/completions',
@@ -62,6 +64,7 @@ export default function SettingsPage() {
         auto_generate_summary: parseBool(s.auto_generate_summary, false),
         auto_update_title: parseBool(s.auto_update_title, true),
         auto_create_meeting: parseBool(s.auto_create_meeting, false),
+        transcription_chunking_enabled: chunkingEnabled,
         transcription_chunk_seconds: chunkSeconds,
       });
     } catch (err) {
@@ -89,6 +92,7 @@ export default function SettingsPage() {
         auto_generate_summary: String(settings.auto_generate_summary),
         auto_update_title: String(settings.auto_update_title),
         auto_create_meeting: String(settings.auto_create_meeting),
+        transcription_chunking_enabled: String(settings.transcription_chunking_enabled),
         transcription_chunk_seconds: String(settings.transcription_chunk_seconds),
       };
 
@@ -364,6 +368,15 @@ export default function SettingsPage() {
                 className="h-4 w-4"
               />
             </div>
+            <div className="flex items-center justify-between">
+              <Label className="text-sm font-medium">启用分段转录</Label>
+              <input
+                type="checkbox"
+                checked={settings.transcription_chunking_enabled}
+                onChange={(e) => setSettings({ ...settings, transcription_chunking_enabled: e.target.checked })}
+                className="h-4 w-4"
+              />
+            </div>
             <div className="space-y-2">
               <Label htmlFor="chunk-seconds">转录切片时长（秒）</Label>
               <Input
@@ -371,9 +384,12 @@ export default function SettingsPage() {
                 type="number"
                 min={0}
                 value={settings.transcription_chunk_seconds}
+                disabled={!settings.transcription_chunking_enabled}
                 onChange={(e) => setSettings({ ...settings, transcription_chunk_seconds: Number(e.target.value) || 0 })}
               />
-              <p className="text-xs text-muted-foreground">0 表示不切片，直接整段转录</p>
+              <p className="text-xs text-muted-foreground">
+                开启后按时长切片转录，可能影响说话人一致性
+              </p>
             </div>
           </CardContent>
         </Card>

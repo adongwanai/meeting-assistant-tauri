@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from 'react';
-import { useMeetingsStore } from '../store';
+import { useMeetingsStore, useRecordingsStore } from '../store';
 import { parseTranscript, getSegmentTime } from '../lib/transcript';
 import { StatCard } from '../components/dashboard/StatCard';
 import { QuickActions } from '../components/dashboard/QuickActions';
@@ -11,16 +11,18 @@ import { zhCN } from 'date-fns/locale';
 
 export default function HomePage() {
   const { meetings, fetchMeetings } = useMeetingsStore();
+  const { recordings, fetchRecordings } = useRecordingsStore();
   const [greeting, setGreeting] = useState('');
 
   useEffect(() => {
     fetchMeetings();
+    fetchRecordings();
 
     const hour = new Date().getHours();
     if (hour < 12) setGreeting('早上好');
     else if (hour < 18) setGreeting('下午好');
     else setGreeting('晚上好');
-  }, [fetchMeetings]);
+  }, [fetchMeetings, fetchRecordings]);
 
   const stats = useMemo(() => {
     let totalSeconds = 0;
@@ -41,20 +43,6 @@ export default function HomePage() {
     ];
 
     meetings.forEach(meeting => {
-      // Duration calc
-      let duration = 0;
-      try {
-        const parsed = parseTranscript(meeting.transcript);
-        if (parsed.segments.length > 0) {
-          const lastSeg = parsed.segments[parsed.segments.length - 1];
-          const end = getSegmentTime(lastSeg, 'end');
-          if (end) duration = end;
-        }
-      } catch (e) {
-        // ignore parse error
-      }
-      totalSeconds += duration;
-
       // Trend calc
       const meetingDate = parseISO(meeting.created_at);
       const dayStat = last7Days.find(d => isSameDay(d.fullDate, meetingDate));
@@ -62,8 +50,28 @@ export default function HomePage() {
         dayStat.count++;
         meetingsLast7Days++;
       }
+    });
 
-      // Distribution
+    const recordingDurations = recordings
+      .map(recording => recording.duration)
+      .filter((duration) => Number.isFinite(duration) && duration > 0);
+
+    const durationSource = recordingDurations.length > 0
+      ? recordingDurations
+      : meetings
+        .map((meeting) => {
+          if (!meeting.transcript) return 0;
+          const parsed = parseTranscript(meeting.transcript);
+          if (!parsed.segments.length) return 0;
+          const segmentTimes = parsed.segments
+            .map(segment => getSegmentTime(segment, 'end') ?? getSegmentTime(segment, 'start'))
+            .filter((value): value is number => value !== null && Number.isFinite(value));
+          return segmentTimes.length > 0 ? Math.max(...segmentTimes) : 0;
+        })
+        .filter((duration) => duration > 0);
+
+    durationSource.forEach((duration) => {
+      totalSeconds += duration;
       const minutes = duration / 60;
       if (minutes < 15) durationBuckets[0].value++;
       else if (minutes <= 45) durationBuckets[1].value++;
@@ -77,7 +85,7 @@ export default function HomePage() {
       distributionData: durationBuckets.filter(b => b.value > 0),
       weeklyCount: meetingsLast7Days
     };
-  }, [meetings]);
+  }, [meetings, recordings]);
 
   return (
     <div className="space-y-6 p-8 max-w-[1600px] mx-auto animate-in fade-in duration-500">
@@ -85,7 +93,7 @@ export default function HomePage() {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-foreground">
-            {greeting}，开发者
+            {greeting}，朋友
           </h1>
           <p className="text-muted-foreground mt-1">
             又是效率满满的一天，准备好开始新的会议了吗？

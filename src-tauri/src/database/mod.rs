@@ -212,6 +212,31 @@ impl Database {
         Ok(meetings.into_iter().map(|m| m).collect())
     }
 
+    pub fn get_meeting_overviews(&self) -> Result<Vec<Meeting>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, summary, segments_summary, keypoints, tags, created_at, updated_at 
+             FROM meetings ORDER BY created_at DESC"
+        )?;
+
+        let meetings = stmt.query_map([], |row| {
+            Ok(Meeting {
+                id: Some(row.get(0)?),
+                title: row.get(1)?,
+                transcript: String::new(),
+                summary: row.get(2)?,
+                segments_summary: row.get(3)?,
+                keypoints: row.get(4)?,
+                action_items: None,
+                tags: serde_json::from_str(row.get::<_, String>(5)?.as_str())
+                    .unwrap_or_default(),
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            })
+        })?.collect::<SqliteResult<Vec<_>>>()?;
+
+        Ok(meetings.into_iter().map(|m| m).collect())
+    }
+
     pub fn get_meeting(&self, id: i64) -> Result<Meeting> {
         let mut stmt = self.conn.prepare(
             "SELECT id, title, transcript, summary, segments_summary, keypoints, tags, created_at, updated_at 
@@ -321,6 +346,27 @@ impl Database {
                 transcript: row.get(4)?,
                 transcription_status: row.get(5)?,
                 created_at: row.get(6)?,
+            })
+        })?.collect::<SqliteResult<Vec<_>>>()?;
+
+        Ok(recordings.into_iter().map(|r| r).collect())
+    }
+
+    pub fn get_recording_overviews(&self) -> Result<Vec<Recording>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, audio_path, duration, transcription_status, created_at 
+             FROM recordings ORDER BY created_at DESC"
+        )?;
+
+        let recordings = stmt.query_map([], |row| {
+            Ok(Recording {
+                id: Some(row.get(0)?),
+                title: row.get(1)?,
+                audio_path: row.get(2)?,
+                duration: row.get(3)?,
+                transcript: None,
+                transcription_status: row.get(4)?,
+                created_at: row.get(5)?,
             })
         })?.collect::<SqliteResult<Vec<_>>>()?;
 

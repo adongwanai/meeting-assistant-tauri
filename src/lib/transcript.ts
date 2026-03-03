@@ -83,6 +83,114 @@ const parseTimeToSeconds = (value: unknown): number | null => {
   return null;
 };
 
+const normalizeJsonCandidate = (candidate: string) => {
+  let normalized = candidate
+    .replace(/^\uFEFF/, '')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/,\s*([}\]])/g, '$1')
+    .trim();
+
+  normalized = normalized
+    .replace(/([{,]\s*)'([^']+?)'\s*:/g, '$1"$2":')
+    .replace(/:\s*'([^']*?)'/g, ':"$1"')
+    .replace(/\bNone\b/g, 'null')
+    .replace(/\bTrue\b/g, 'true')
+    .replace(/\bFalse\b/g, 'false');
+
+  return normalized;
+};
+
+const collectJsonCandidates = (source: string) => {
+  const candidates: string[] = [];
+  const trimmed = source.trim();
+  const fenceMatch = source.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fenceMatch) {
+    candidates.push(fenceMatch[1]);
+  }
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}'))
+    || (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    candidates.push(trimmed);
+  }
+  const firstBrace = source.indexOf('{');
+  const lastBrace = source.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidates.push(source.slice(firstBrace, lastBrace + 1));
+  }
+  const firstBracket = source.indexOf('[');
+  const lastBracket = source.lastIndexOf(']');
+  if (firstBracket !== -1 && lastBracket > firstBracket) {
+    candidates.push(source.slice(firstBracket, lastBracket + 1));
+  }
+  return Array.from(new Set(candidates));
+};
+
+const splitJsonObjects = (source: string) => {
+  const blocks: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let stringChar = '';
+  let escape = false;
+
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (char === '\\') {
+      escape = true;
+      continue;
+    }
+    if (inString) {
+      if (char === stringChar) {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      inString = true;
+      stringChar = char;
+      continue;
+    }
+    if (char === '{' || char === '[') {
+      if (depth === 0) start = index;
+      depth += 1;
+      continue;
+    }
+    if (char === '}' || char === ']') {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        blocks.push(source.slice(start, index + 1));
+        start = -1;
+      }
+    }
+  }
+
+  return blocks;
+};
+
+const parseJsonValue = (source: string, depth = 0): any | null => {
+  const candidates = collectJsonCandidates(source);
+  for (const candidate of candidates) {
+    const normalized = normalizeJsonCandidate(candidate);
+    try {
+      const parsed = JSON.parse(normalized);
+      if (typeof parsed === 'string' && depth < 2) {
+        const nested = parseJsonValue(parsed, depth + 1);
+        return nested ?? parsed;
+      }
+      return parsed;
+    } catch (error) {
+      continue;
+    }
+  }
+  return null;
+};
+
 const extractTextValue = (value: unknown): string => {
   if (typeof value === 'string') return value;
   if (typeof value === 'number') return String(value);
@@ -125,6 +233,17 @@ const extractSegments = (parsed: any): TranscriptSegment[] => {
   if (Array.isArray(parsed?.conversation)) return parsed.conversation;
   if (Array.isArray(parsed?.conversation_list)) return parsed.conversation_list;
   if (Array.isArray(parsed?.conversationList)) return parsed.conversationList;
+  if (Array.isArray(parsed?.result?.speaker_segments)) return parsed.result.speaker_segments;
+  if (Array.isArray(parsed?.data?.speaker_segments)) return parsed.data.speaker_segments;
+  if (Array.isArray(parsed?.output?.speaker_segments)) return parsed.output.speaker_segments;
+  if (Array.isArray(parsed?.result?.diarization)) return parsed.result.diarization;
+  if (Array.isArray(parsed?.data?.diarization)) return parsed.data.diarization;
+  if (Array.isArray(parsed?.output?.diarization)) return parsed.output.diarization;
+  if (Array.isArray(parsed?.result?.conversationList)) return parsed.result.conversationList;
+  if (Array.isArray(parsed?.data?.conversationList)) return parsed.data.conversationList;
+  if (Array.isArray(parsed?.output?.conversationList)) return parsed.output.conversationList;
+  if (Array.isArray(parsed?.output?.conversation_list)) return parsed.output.conversation_list;
+  if (Array.isArray(parsed?.output?.conversation)) return parsed.output.conversation;
   if (Array.isArray(parsed?.result?.conversation)) return parsed.result.conversation;
   if (Array.isArray(parsed?.data?.conversation)) return parsed.data.conversation;
   if (Array.isArray(parsed?.result?.conversation_list)) return parsed.result.conversation_list;
@@ -181,21 +300,80 @@ export const getSegmentSpeaker = (segment: TranscriptSegment): string | undefine
 };
 
 const parseTranscriptJson = (source: string) => {
-  let current: any = JSON.parse(source);
-  let safety = 0;
-  while (typeof current === 'string' && safety < 2) {
-    const trimmed = current.trim();
-    if (!(trimmed.startsWith('{') || trimmed.startsWith('['))) {
-      break;
-    }
-    try {
-      current = JSON.parse(trimmed);
-    } catch (error) {
-      break;
-    }
-    safety += 1;
+  const trimmed = source.trim();
+  const looksLikeJson =
+    trimmed.startsWith('{')
+    || trimmed.startsWith('[')
+    || trimmed.startsWith('```')
+    || trimmed.includes('"segments"')
+    || trimmed.includes('"utterances"')
+    || trimmed.includes('"conversation"');
+  if (!looksLikeJson) {
+    return source;
   }
-  return current;
+  const parsed = parseJsonValue(source);
+  return parsed ?? source;
+};
+
+const parseTranscriptFromBlocks = (source: string): ParsedTranscript | null => {
+  const blocks = splitJsonObjects(source);
+  if (!blocks.length) return null;
+
+  const parsedItems = blocks
+    .map((block) => parseJsonValue(block))
+    .filter((item) => item !== null);
+
+  if (!parsedItems.length) return null;
+
+  const segments = parsedItems.flatMap((item) => extractSegments(item));
+  const textFromSegments = segments
+    .map((segment) => getSegmentText(segment))
+    .filter(Boolean)
+    .join('\n');
+
+  const fallbackText = parsedItems
+    .map((item) => extractTextValue(
+      item?.text ??
+      item?.transcript ??
+      item?.content ??
+      item?.result?.text ??
+      item?.data?.text ??
+      item?.result?.transcript ??
+      item?.data?.transcript
+    ))
+    .filter(Boolean)
+    .join('\n');
+
+  return {
+    segments,
+    text: textFromSegments || fallbackText,
+  };
+};
+
+const extractLooseJsonText = (source: string) => {
+  const values: string[] = [];
+  const patterns = [
+    /"(?:text|content|sentence|transcript)"\s*:\s*"([\s\S]*?)"/g,
+    /'(?:text|content|sentence|transcript)'\s*:\s*'([\s\S]*?)'/g,
+  ];
+
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) {
+      const raw = match[1];
+      if (!raw) continue;
+      const cleaned = raw
+        .replace(/\\n/g, '\n')
+        .replace(/\\t/g, '\t')
+        .replace(/\\r/g, '\r')
+        .replace(/\\"/g, '"')
+        .replace(/\\'/g, "'")
+        .replace(/\\\\/g, '\\')
+        .trim();
+      if (cleaned) values.push(cleaned);
+    }
+  }
+
+  return values.join('\n').trim();
 };
 
 export const getSegmentColor = (segment: TranscriptSegment): string | undefined => {
@@ -233,16 +411,12 @@ export const parseTranscript = (source?: string | null): ParsedTranscript => {
   }
 
   try {
-    const parsed = JSON.parse(source);
+    const parsed = parseTranscriptJson(source);
     if (typeof parsed === 'string') {
       const trimmed = parsed.trim();
       if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-        try {
-          const nested = JSON.parse(trimmed);
-          return parseTranscript(JSON.stringify(nested));
-        } catch (error) {
-          return { segments: [], text: parsed };
-        }
+        const multi = parseTranscriptFromBlocks(trimmed);
+        if (multi) return multi;
       }
       return { segments: [], text: parsed };
     }
@@ -268,6 +442,10 @@ export const parseTranscript = (source?: string | null): ParsedTranscript => {
       text: textFromSegments || fallbackText,
     };
   } catch (error) {
+    const looseText = extractLooseJsonText(source);
+    if (looseText) {
+      return { segments: [], text: looseText };
+    }
     return { segments: [], text: source };
   }
 };

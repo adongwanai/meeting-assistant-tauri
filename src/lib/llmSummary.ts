@@ -72,6 +72,11 @@ export const parseSummaryResponse = (content: string) => {
       .replace(/[“”]/g, '"')
       .replace(/[‘’]/g, "'")
       .replace(/,\s*([}\]])/g, '$1')
+      .replace(/([{,]\s*)'([^']+?)'\s*:/g, '$1"$2":')
+      .replace(/:\s*'([^']*?)'/g, ':"$1"')
+      .replace(/\bNone\b/g, 'null')
+      .replace(/\bTrue\b/g, 'true')
+      .replace(/\bFalse\b/g, 'false')
       .trim();
 
     try {

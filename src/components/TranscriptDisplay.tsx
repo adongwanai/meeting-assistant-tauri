@@ -3,7 +3,6 @@ import SpeakerBadge from './SpeakerBadge';
 import { cn } from '../lib/utils';
 import {
   buildSpeakerProfiles,
-  parseTranscript,
   getSegmentSpeaker,
   getSegmentText,
   getSegmentTime,
@@ -11,6 +10,7 @@ import {
   type SpeakerProfile,
   type TranscriptSegment,
 } from '../lib/transcript';
+import { useParsedTranscript } from '../hooks/useParsedTranscript';
 
 interface TranscriptDisplayProps {
   transcript?: string | null;
@@ -48,7 +48,7 @@ export default function TranscriptDisplay({
   editable = false,
   speakerProfiles,
 }: TranscriptDisplayProps) {
-  const { segments, text } = useMemo(() => parseTranscript(transcript), [transcript]);
+  const { segments, text, loading } = useParsedTranscript(transcript);
 
   const resolvedProfiles = useMemo(() => {
     if (speakerProfiles?.length) return speakerProfiles;
@@ -67,6 +67,13 @@ export default function TranscriptDisplay({
   }, [segments]);
 
   if (!normalizedSegments.length) {
+    if (loading && !text) {
+      return (
+        <p className={cn('whitespace-pre-wrap leading-relaxed text-foreground', className)}>
+          正在解析转录内容...
+        </p>
+      );
+    }
     if (!text) {
       return (
         <p className={cn('whitespace-pre-wrap leading-relaxed text-foreground', className)}>

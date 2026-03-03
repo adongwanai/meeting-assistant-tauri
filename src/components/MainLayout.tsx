@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, useTransition, type FormEvent } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/tauri";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { cn } from "../lib/utils";
 import {
@@ -40,6 +40,7 @@ export default function MainLayout({ children }: MainLayoutProps) {
   const navigate = useNavigate();
   const [globalQuery, setGlobalQuery] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isNavigating, startTransition] = useTransition();
   const [automationSettings, setAutomationSettings] = useState({
     auto_start_recording: false,
     meeting_detection_enabled: false,
@@ -236,9 +237,16 @@ export default function MainLayout({ children }: MainLayoutProps) {
             </form>
           </div>
           <div className="flex items-center gap-4">
-            <Button variant="default" size="sm" className="gap-2 shadow-lg hover:shadow-xl transition-all">
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              className="gap-2 shadow-lg hover:shadow-xl transition-all"
+              onClick={() => startTransition(() => navigate('/recording'))}
+              disabled={isNavigating}
+            >
               <Plus className="h-4 w-4" />
-              新建会议
+              {isNavigating ? '加载中...' : '新建会议'}
             </Button>
           </div>
         </header>
