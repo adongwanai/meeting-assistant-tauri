@@ -7,9 +7,16 @@ export interface ServiceInfo {
 }
 
 // Meeting Types
+export interface MeetingAttendee {
+  name: string;
+  email: string;
+}
+
 export interface Meeting {
   id?: number;
   title: string;
+  meeting_time?: string;
+  attendees?: MeetingAttendee[];
   transcript: string;
   summary?: string;
   segments_summary?: string;
@@ -71,4 +78,73 @@ export interface Task {
   error_message?: string;
   created_at: string;
   updated_at: string;
+}
+
+// AI API Types
+export interface AIMeetingActionItem {
+  id?: number;
+  content: string;
+  assignee?: string;
+  due_date?: string;
+  priority: string;
+  status: string;
+}
+
+export interface AIMeetingListItem {
+  id: number;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  summary: string;
+  key_points: string[];
+  action_items: AIMeetingActionItem[];
+  tags: string[];
+}
+
+export interface AIMeetingDetail {
+  id: number;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  summary: string;
+  key_points: string[];
+  segments_summary: string;
+  transcript: string;
+  action_items: AIMeetingActionItem[];
+  tags: string[];
+  duration: number;
+  audio_path: string;
+}
+
+export interface AIMeetingsResponse {
+  success: boolean;
+  data: {
+    meetings: AIMeetingListItem[];
+    total: number;
+  };
+}
+
+export interface AIMeetingDetailResponse {
+  success: boolean;
+  data: AIMeetingDetail;
+}
+
+export interface AIExportMeetingResponse {
+  success: boolean;
+  data: {
+    content: string;
+  };
+}
+
+export interface LaunchMeetingAssistantResponse {
+  platform: string;
+  command: string;
+}
+
+export interface DingVerseShareResponse {
+  success: boolean;
+  platform: string;
+  uuid: string;
+  from: string;
+  stdout: string;
 }

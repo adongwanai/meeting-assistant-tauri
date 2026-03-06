@@ -1,5 +1,5 @@
 # Stage 1: Build the frontend
-FROM node:20-bullseye AS frontend-builder
+FROM node:20-bookworm AS frontend-builder
 
 WORKDIR /app
 
@@ -18,11 +18,12 @@ RUN npm install
 RUN npm run build
 
 # Stage 2: Build Tauri app for Linux
-FROM rust:1.75-bullseye AS tauri-builder
+FROM rust:1.75-bookworm AS tauri-builder
 
 # Install Tauri dependencies
 RUN apt-get update && apt-get install -y \
-    libwebkit2gtk-4.0-dev \
+    libwebkit2gtk-4.1-dev \
+    libjavascriptcoregtk-4.1-dev \
     build-essential \
     curl \
     wget \
@@ -30,6 +31,7 @@ RUN apt-get update && apt-get install -y \
     libssl-dev \
     libgtk-3-dev \
     libayatana-appindicator3-dev \
+    libsoup-3.0-dev \
     librsvg2-dev \
     pkg-config \
     && rm -rf /var/lib/apt/lists/*

@@ -1,8 +1,8 @@
 import React, { useMemo, useRef, useState, useEffect } from 'react';
 import { Play, Pause, AlertCircle } from 'lucide-react';
 import { Button } from './ui/button';
-import { convertFileSrc, invoke } from '@tauri-apps/api/tauri';
-import { readBinaryFile } from '@tauri-apps/api/fs';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { readFile } from '@tauri-apps/plugin-fs';
 
 interface AudioPlayerProps {
   src?: string;
@@ -135,8 +135,8 @@ export default function AudioPlayer({ src: initialSrc, filePath, className, auto
           return;
         }
 
-        const fileBuffer = await readBinaryFile(filePath);
-        invoke('log_event', { message: `[audio] readBinaryFile ok (${fileBuffer.length} bytes)` })
+        const fileBuffer = await readFile(filePath);
+        invoke('log_event', { message: `[audio] readFile ok (${fileBuffer.length} bytes)` })
           .catch(() => undefined);
 
         const blobUrl = URL.createObjectURL(new Blob([new Uint8Array(fileBuffer).buffer], { type: mimeType }));

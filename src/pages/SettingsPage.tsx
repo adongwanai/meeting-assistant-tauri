@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { settingsService } from '../services';
-import { invoke } from '@tauri-apps/api/tauri';
+import { llmService, settingsService } from '../services';
+import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -9,10 +9,48 @@ import { Card, CardHeader, CardTitle, CardContent, CardDescription, CardFooter }
 import { Badge } from '../components/ui/badge';
 import { Settings, Server, Activity, Save, RefreshCw, Info } from 'lucide-react';
 
+const isLocalLlmUrl = (url: string) => {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return true;
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  } catch (error) {
+    return trimmed.includes('localhost') || trimmed.includes('127.0.0.1');
+  }
+};
+
+const isIpHost = (host: string) => {
+  if (!host) return false;
+  const normalized = host.toLowerCase();
+  const ipv4Pattern = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+  return ipv4Pattern.test(normalized) || normalized.includes(':');
+};
+
+const requiresCloudModelAndApiKey = (url: string) => {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return false;
+
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (!host || isLocalLlmUrl(url) || isIpHost(host) || host.endsWith('.local')) {
+      return false;
+    }
+    return /[a-z]/.test(host);
+  } catch (error) {
+    return false;
+  }
+};
+
 export default function SettingsPage() {
   const [settings, setSettings] = useState<any>({
     asr_service_url: 'http://localhost:8000/asr',
     llm_service_url: 'http://localhost:8080/v1/chat/completions',
+    llm_model: '',
+    llm_api_key: '',
     meeting_detection_enabled: false,
     calendar_ics_path: '',
     calendar_source: 'ics',
@@ -30,6 +68,11 @@ export default function SettingsPage() {
     transcription_chunk_seconds: 0,
   });
   const [discovering, setDiscovering] = useState(false);
+  const [testingLlm, setTestingLlm] = useState(false);
+  const [llmTestStatus, setLlmTestStatus] = useState<{ type: 'idle' | 'running' | 'success' | 'error'; text: string }>({
+    type: 'idle',
+    text: '',
+  });
   const [discoveredServices, setDiscoveredServices] = useState<any[]>([]);
   const [message, setMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -51,6 +94,8 @@ export default function SettingsPage() {
       setSettings({
         asr_service_url: s.asr_service_url || 'http://localhost:8000/asr',
         llm_service_url: s.llm_service_url || 'http://localhost:8080/v1/chat/completions',
+        llm_model: s.llm_model || '',
+        llm_api_key: s.llm_api_key || '',
         meeting_detection_enabled: parseBool(s.meeting_detection_enabled, false),
         calendar_ics_path: s.calendar_ics_path || '',
         calendar_source: 'ics',
@@ -76,9 +121,22 @@ export default function SettingsPage() {
     setSaving(true);
     setMessage(null);
     try {
+      const llmServiceUrl = (settings.llm_service_url || '').trim();
+      const llmModel = (settings.llm_model || '').trim();
+      const llmApiKey = (settings.llm_api_key || '').trim();
+      const needsCloudCredentials = requiresCloudModelAndApiKey(llmServiceUrl);
+
+      if (needsCloudCredentials && (!llmModel || !llmApiKey)) {
+        setMessage({ type: 'error', text: '云端 LLM 服务需要同时配置模型名称和 API Key' });
+        setSaving(false);
+        return;
+      }
+
       const payload = {
         asr_service_url: settings.asr_service_url,
-        llm_service_url: settings.llm_service_url,
+        llm_service_url: llmServiceUrl,
+        llm_model: llmModel,
+        llm_api_key: llmApiKey,
         meeting_detection_enabled: String(settings.meeting_detection_enabled),
         calendar_ics_path: settings.calendar_ics_path,
         calendar_source: 'ics',
@@ -138,6 +196,48 @@ export default function SettingsPage() {
       setMessage({ type: 'error', text: '发现服务失败: ' + err });
     } finally {
       setDiscovering(false);
+    }
+  };
+
+  const handleTestLlmConnection = async () => {
+    setTestingLlm(true);
+    setMessage(null);
+    setLlmTestStatus({ type: 'running', text: '正在测试连接，请稍候...' });
+    try {
+      const llmServiceUrl = (settings.llm_service_url || '').trim();
+      const llmModel = (settings.llm_model || '').trim();
+      const llmApiKey = (settings.llm_api_key || '').trim();
+
+      if (!llmServiceUrl) {
+        setMessage({ type: 'error', text: '请先填写 LLM 服务地址' });
+        setLlmTestStatus({ type: 'error', text: '请先填写 LLM 服务地址' });
+        return;
+      }
+
+      if (requiresCloudModelAndApiKey(llmServiceUrl) && (!llmModel || !llmApiKey)) {
+        setMessage({ type: 'error', text: '云端 LLM 服务测试前需补全模型名称和 API Key' });
+        setLlmTestStatus({ type: 'error', text: '云端 LLM 服务测试前需补全模型名称和 API Key' });
+        return;
+      }
+
+      const result = await llmService.testConnection(
+        llmServiceUrl,
+        llmModel || undefined,
+        llmApiKey || undefined
+      );
+      const preview = (result.responsePreview || '').replace(/\s+/g, ' ').trim();
+      const shortPreview = preview.length > 80 ? `${preview.slice(0, 80)}...` : preview;
+      const text = shortPreview
+        ? `${result.message}，返回：${shortPreview}`
+        : result.message;
+      setMessage({ type: 'success', text });
+      setLlmTestStatus({ type: 'success', text });
+    } catch (error: any) {
+      const text = `LLM 连通测试失败: ${error}`;
+      setMessage({ type: 'error', text });
+      setLlmTestStatus({ type: 'error', text });
+    } finally {
+      setTestingLlm(false);
     }
   };
 
@@ -223,6 +323,9 @@ export default function SettingsPage() {
                 placeholder="http://localhost:8080/v1/chat/completions"
               />
               <p className="text-xs text-muted-foreground">用于生成会议摘要和提取行动项的OpenAI兼容接口地址</p>
+              <p className="text-xs text-muted-foreground">
+                本地地址可只填 URL；云端域名地址需额外配置模型名称与 API Key。
+              </p>
               {discoveredServices.filter((service) => service.service_type === 'LLM').length > 0 && (
                 <select
                   className="w-full h-9 px-3 rounded-md border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
@@ -243,6 +346,62 @@ export default function SettingsPage() {
                 </select>
               )}
             </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="llm-model">LLM 模型名称</Label>
+              <Input
+                id="llm-model"
+                type="text"
+                value={settings.llm_model}
+                onChange={(e) => setSettings({ ...settings, llm_model: e.target.value })}
+                placeholder="qwen-plus / gpt-4o-mini / deepseek-chat"
+              />
+              <p className="text-xs text-muted-foreground">云端 OpenAI 兼容服务通常必填模型名</p>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="llm-api-key">LLM API Key</Label>
+              <Input
+                id="llm-api-key"
+                type="password"
+                value={settings.llm_api_key}
+                onChange={(e) => setSettings({ ...settings, llm_api_key: e.target.value })}
+                placeholder="sk-xxxx"
+              />
+              <p className="text-xs text-muted-foreground">保存后将用于请求头 Authorization: Bearer &lt;API Key&gt;</p>
+            </div>
+
+            {requiresCloudModelAndApiKey(settings.llm_service_url) &&
+              (!(settings.llm_model || '').trim() || !(settings.llm_api_key || '').trim()) && (
+                <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                  当前 LLM 地址为云端域名，请补全模型名称和 API Key 后再保存。
+                </div>
+              )}
+
+            <div className="flex justify-end">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleTestLlmConnection}
+                disabled={testingLlm}
+                className="gap-2"
+              >
+                <Activity className={`h-4 w-4 ${testingLlm ? 'animate-spin' : ''}`} />
+                {testingLlm ? '测试中...' : '测试 LLM 连接'}
+              </Button>
+            </div>
+            {llmTestStatus.type !== 'idle' && (
+              <div
+                className={`rounded-md border px-3 py-2 text-xs ${llmTestStatus.type === 'error'
+                  ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                  : llmTestStatus.type === 'success'
+                    ? 'border-green-300 bg-green-50 text-green-700'
+                    : 'border-blue-300 bg-blue-50 text-blue-700'
+                  }`}
+              >
+                {llmTestStatus.text}
+              </div>
+            )}
 
             <div className="pt-4 border-t">
               <div className="flex items-center justify-between mb-4">
@@ -347,6 +506,15 @@ export default function SettingsPage() {
                 type="checkbox"
                 checked={settings.auto_transcribe}
                 onChange={(e) => setSettings({ ...settings, auto_transcribe: e.target.checked })}
+                className="h-4 w-4"
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <Label className="text-sm font-medium">录音完成后自动ASR并创建会议</Label>
+              <input
+                type="checkbox"
+                checked={settings.auto_create_meeting}
+                onChange={(e) => setSettings({ ...settings, auto_create_meeting: e.target.checked })}
                 className="h-4 w-4"
               />
             </div>

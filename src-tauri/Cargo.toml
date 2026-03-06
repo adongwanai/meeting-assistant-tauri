@@ -8,10 +8,12 @@ repository = ""
 edition = "2021"
 
 [build-dependencies]
-tauri-build = { version = "1.5", features = [] }
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "1.5", features = [ "protocol-asset", "fs-copy-file", "fs-exists", "fs-create-dir", "dialog-open", "path-all", "fs-write-file", "fs-read-file", "fs-read-dir"] }
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
 log = "0.4"
 simplelog = "0.12"
 serde = { version = "1", features = ["derive"] }

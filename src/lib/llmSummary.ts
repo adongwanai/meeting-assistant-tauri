@@ -23,6 +23,7 @@ export interface SummaryTodo {
 }
 
 export interface SummaryResult {
+  coreTopic?: string;
   overview: string;
   keyPoints: string[];
   todos: SummaryTodo[];
@@ -36,6 +37,46 @@ export interface TranscriptLine {
   startTime?: number | null;
   endTime?: number | null;
 }
+
+export interface LLMRuntimeConfig {
+  llmUrl: string;
+  llmModel?: string;
+  llmApiKey?: string;
+}
+
+const truncateByChars = (value: string, maxLength: number) =>
+  Array.from(value).slice(0, Math.max(0, maxLength)).join('');
+
+const normalizeTitleSource = (value: string) => {
+  if (!value || typeof value !== 'string') return '';
+  return value
+    .replace(/\r?\n/g, ' ')
+    .replace(/^[\s\-*•·\d.、()（）【】\[\]]+/, '')
+    .replace(/^(核心要点|关键要点|要点)[:：]/, '')
+    .replace(/\s+/g, '')
+    .trim();
+};
+
+export const buildAutoMeetingTitle = (
+  summary: Pick<SummaryResult, 'coreTopic' | 'keyPoints' | 'overview' | 'raw'> | null | undefined,
+  fallbackTitle = '新会议',
+  maxLength = 10
+) => {
+  const candidates = [
+    summary?.coreTopic || '',
+    ...(summary?.keyPoints || []),
+  ];
+
+  for (const candidate of candidates) {
+    const normalized = normalizeTitleSource(candidate || '');
+    if (normalized) {
+      return truncateByChars(normalized, maxLength);
+    }
+  }
+
+  const fallback = normalizeTitleSource(fallbackTitle) || '新会议';
+  return truncateByChars(fallback, maxLength);
+};
 
 export const summaryDefaults: SummaryDefaults = {
   maxChars: 3600,
@@ -92,6 +133,7 @@ export const parseSummaryResponse = (content: string) => {
 export const normalizeSummary = (summary: any, rawContent: string): SummaryResult => {
   if (!summary || typeof summary !== 'object') {
     return {
+      coreTopic: '',
       overview: rawContent || '',
       keyPoints: [],
       todos: [],
@@ -137,7 +179,23 @@ export const normalizeSummary = (summary: any, rawContent: string): SummaryResul
     })
     .filter(Boolean) as SummaryTodo[];
 
+  const coreTopicCandidates = [
+    summary.coreTopic,
+    summary.core_topic,
+    summary.mainTopic,
+    summary.main_topic,
+    summary.topic,
+    summary.theme,
+    summary.title,
+  ];
+  const normalizedCoreTopic = coreTopicCandidates
+    .map((item: any) => (typeof item === 'string' ? item.trim() : ''))
+    .find((item: string) => item.length > 0) || '';
+  const firstKeyPoint = normalizedKeyPoints[0]?.trim() || '';
+  const finalCoreTopic = normalizedCoreTopic || firstKeyPoint;
+
   return {
+    coreTopic: finalCoreTopic,
     overview: summary.overview || summary.summary || rawContent || '',
     keyPoints: normalizedKeyPoints,
     todos: normalizedTodos,
@@ -179,6 +237,7 @@ export const dedupeSummary = (summary: SummaryResult): SummaryResult => {
 
   return {
     ...summary,
+    coreTopic: (summary.coreTopic || '').trim(),
     keyPoints: uniqueKeyPoints,
     todos: uniqueTodos,
   };
@@ -259,10 +318,16 @@ export const chunkTranscript = (lines: TranscriptLine[], options: Partial<Summar
   return chunks;
 };
 
-const requestSummary = async (prompt: string, systemPrompt: string, llmUrl: string) => {
+const requestSummary = async (
+  prompt: string,
+  systemPrompt: string,
+  llmConfig: LLMRuntimeConfig
+) => {
   const content = await llmService.generateContent(
     `${systemPrompt}\n\n${prompt}`,
-    llmUrl
+    llmConfig.llmUrl,
+    llmConfig.llmModel,
+    llmConfig.llmApiKey
   );
   const parsed = parseSummaryResponse(content);
   return normalizeSummary(parsed, content);
@@ -270,7 +335,7 @@ const requestSummary = async (prompt: string, systemPrompt: string, llmUrl: stri
 
 export const reduceSummaries = async (
   summaries: SummaryResult[],
-  llmUrl: string,
+  llmConfig: LLMRuntimeConfig,
   options: Partial<SummaryDefaults> = {},
   depth = 1
 ): Promise<SummaryResult> => {
@@ -284,20 +349,21 @@ export const reduceSummaries = async (
   const reduced: SummaryResult[] = [];
   for (const batch of batches) {
     const payload = batch.map((summary) => ({
+      coreTopic: summary.coreTopic || '',
       overview: summary.overview || '',
       keyPoints: summary.keyPoints || [],
       todos: summary.todos || [],
     }));
 
     const prompt = `下面是多个片段的会议摘要JSON数组，请合并为一个整体摘要。\n` +
-      `要求：\n1. overview 2-3句话\n2. keyPoints 去重合并（3-6条）\n3. todos 去重合并，保留负责人\n\n` +
+      `要求：\n1. coreTopic 提炼最核心主题，10字以内\n2. overview 2-3句话\n3. keyPoints 去重合并（3-6条），第一条必须与 coreTopic 一致或同义\n4. todos 去重合并，保留负责人\n\n` +
       `摘要数组：\n${JSON.stringify(payload)}\n\n` +
-      `请只返回JSON：\n{\n  "overview": "会议概述",\n  "keyPoints": ["要点1"],\n  "todos": [{"content": "任务", "assignee": "负责人"}]\n}`;
+      `请只返回JSON：\n{\n  "coreTopic": "核心主题",\n  "overview": "会议概述",\n  "keyPoints": ["核心主题", "要点2"],\n  "todos": [{"content": "任务", "assignee": "负责人"}]\n}`;
 
     const summary = await requestSummary(
       prompt,
-      '你是一个专业的会议助理，擅长整合多段会议摘要并去重。',
-      llmUrl
+      '你是一个专业的会议助理，擅长整合多段会议摘要并去重，必须先提炼最核心主题（10字以内）。',
+      llmConfig
     );
     reduced.push(dedupeSummary(summary));
   }
@@ -306,12 +372,12 @@ export const reduceSummaries = async (
     return reduced[0];
   }
 
-  return reduceSummaries(reduced, llmUrl, summaryOptions, depth + 1);
+  return reduceSummaries(reduced, llmConfig, summaryOptions, depth + 1);
 };
 
 export const generateSummaryFromChunks = async (
   lines: TranscriptLine[],
-  llmUrl: string,
+  llmConfig: LLMRuntimeConfig,
   options: Partial<SummaryDefaults> = {}
 ) => {
   const summaryOptions = { ...summaryDefaults, ...options };
@@ -321,14 +387,14 @@ export const generateSummaryFromChunks = async (
   for (let index = 0; index < chunks.length; index += 1) {
     const chunkText = transcriptToText(chunks[index]);
     const prompt = `以下是会议内容的第 ${index + 1}/${chunks.length} 部分，请只总结这一部分。\n\n` +
-      `请生成摘要，包括：\n1. 会议概述（2-3句话）\n2. 关键要点（3-5个要点，用列表形式）\n3. 待办事项（提取需要完成的任务，格式：[负责人] 任务内容）\n\n` +
+      `请生成摘要，包括：\n1. 核心主题（coreTopic，10字以内）\n2. 会议概述（2-3句话）\n3. 关键要点（3-5个要点，用列表形式，第一条必须是核心主题）\n4. 待办事项（提取需要完成的任务，格式：[负责人] 任务内容）\n\n` +
       `会议内容：\n${chunkText}\n\n` +
-      `请以JSON格式返回：\n{\n  "overview": "会议概述",\n  "keyPoints": ["要点1", "要点2"],\n  "todos": [{"content": "任务", "assignee": "负责人"}]\n}`;
+      `请以JSON格式返回：\n{\n  "coreTopic": "核心主题",\n  "overview": "会议概述",\n  "keyPoints": ["核心主题", "要点2"],\n  "todos": [{"content": "任务", "assignee": "负责人"}]\n}`;
 
     const summary = await requestSummary(
       prompt,
-      '你是一个专业的会议助理，擅长总结会议内容和提取关键信息。',
-      llmUrl
+      '你是一个专业的会议助理，擅长总结会议内容和提取关键信息，必须提炼最核心主题（10字以内）。',
+      llmConfig
     );
     chunkSummaries.push(dedupeSummary(summary));
   }
@@ -337,12 +403,12 @@ export const generateSummaryFromChunks = async (
     return chunkSummaries[0];
   }
 
-  return reduceSummaries(chunkSummaries, llmUrl, summaryOptions);
+  return reduceSummaries(chunkSummaries, llmConfig, summaryOptions);
 };
 
 export const generateMeetingSummary = async (
   transcriptSource: string,
-  llmUrl: string,
+  llmConfig: LLMRuntimeConfig,
   options: Partial<SummaryDefaults> = {}
 ) => {
   const summaryOptions = { ...summaryDefaults, ...options };
@@ -350,6 +416,7 @@ export const generateMeetingSummary = async (
   const text = transcriptToText(lines);
   if (!text.trim()) {
     return {
+      coreTopic: '',
       overview: '',
       keyPoints: [],
       todos: [],
@@ -359,21 +426,23 @@ export const generateMeetingSummary = async (
   const shouldChunk = text.length > summaryOptions.maxChars || lines.length > summaryOptions.maxItems;
 
   if (shouldChunk) {
-    return generateSummaryFromChunks(lines, llmUrl, summaryOptions);
+    return generateSummaryFromChunks(lines, llmConfig, summaryOptions);
   }
 
   const prompt = `请为以下会议内容生成摘要，包括：
-1. 会议概述（2-3句话）
-2. 关键要点（3-5个要点，用列表形式）
-3. 待办事项（提取所有需要完成的任务，格式：[负责人] 任务内容）
+1. 核心主题（coreTopic，10字以内，必须是全程最核心议题）
+2. 会议概述（2-3句话）
+3. 关键要点（3-5个要点，用列表形式，第一条必须与 coreTopic 一致或同义）
+4. 待办事项（提取所有需要完成的任务，格式：[负责人] 任务内容）
 
 会议内容：
 ${text}
 
 请以JSON格式返回，格式如下：
 {
+    "coreTopic": "核心主题",
     "overview": "会议概述",
-    "keyPoints": ["要点1", "要点2", "要点3"],
+    "keyPoints": ["核心主题", "要点2", "要点3"],
     "todos": [
         {"content": "任务1", "assignee": "负责人"},
         {"content": "任务2", "assignee": "负责人"}
@@ -382,8 +451,8 @@ ${text}
 
   const summary = await requestSummary(
     prompt,
-    '你是一个专业的会议助理，擅长总结会议内容和提取关键信息。',
-    llmUrl
+    '你是一个专业的会议助理，擅长总结会议内容和提取关键信息，必须提炼最核心主题（10字以内）。',
+    llmConfig
   );
 
   return dedupeSummary(summary);

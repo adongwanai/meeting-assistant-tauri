@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { Meeting } from '../types';
-import { invoke } from '@tauri-apps/api/tauri';
+import { invoke } from '@tauri-apps/api/core';
 
 interface MeetingsState {
   meetings: Meeting[];

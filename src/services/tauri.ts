@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/tauri';
+import { invoke } from '@tauri-apps/api/core';
 import type { 
   Meeting, 
   Recording, 
@@ -6,6 +6,11 @@ import type {
   ServiceInfo,
   Template,
   Tag,
+  AIMeetingsResponse,
+  AIMeetingDetailResponse,
+  AIExportMeetingResponse,
+  LaunchMeetingAssistantResponse,
+  DingVerseShareResponse,
 } from '../types';
 
 export const meetingService = {
@@ -63,8 +68,51 @@ export const settingsService = {
 };
 
 export const llmService = {
-  generateSummary: (transcript: string, llmUrl: string) =>
-    invoke<string>('generate_summary', { transcript, llmUrl }),
-  generateContent: (prompt: string, llmUrl: string) =>
-    invoke<string>('generate_llm_content', { prompt, llmUrl }),
+  generateSummary: (
+    transcript: string,
+    llmUrl: string,
+    llmModel?: string,
+    llmApiKey?: string
+  ) =>
+    invoke<string>('generate_summary', { transcript, llmUrl, llmModel, llmApiKey }),
+  generateContent: (
+    prompt: string,
+    llmUrl: string,
+    llmModel?: string,
+    llmApiKey?: string
+  ) =>
+    invoke<string>('generate_llm_content', { prompt, llmUrl, llmModel, llmApiKey }),
+  testConnection: (
+    llmUrl: string,
+    llmModel?: string,
+    llmApiKey?: string
+  ) =>
+    invoke<{ success: boolean; message: string; responsePreview?: string }>(
+      'test_llm_connection',
+      { llmUrl, llmModel, llmApiKey }
+    ),
+};
+
+export const meetingAIService = {
+  getMeetings: (params: {
+    startDate?: string;
+    endDate?: string;
+    tags?: string[];
+    hasSummary?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {}) => invoke<AIMeetingsResponse>('get_meetings_ai', params),
+  getMeeting: (id: number) =>
+    invoke<AIMeetingDetailResponse>('get_meeting_for_ai', { id }),
+  searchMeetings: (query: string, limit?: number, offset?: number) =>
+    invoke<AIMeetingsResponse>('search_meetings_ai', { query, limit, offset }),
+  exportMeeting: (id: number, format: 'json' | 'markdown') =>
+    invoke<AIExportMeetingResponse>('export_meeting', { id, format }),
+};
+
+export const integrationService = {
+  launchMeetingAssistant: (url?: string) =>
+    invoke<LaunchMeetingAssistantResponse>('launch_meeting_assistant', { url }),
+  shareToDingVerse: (content: string, from?: string, uuid?: string) =>
+    invoke<DingVerseShareResponse>('share_to_dingverse', { content, from, uuid }),
 };

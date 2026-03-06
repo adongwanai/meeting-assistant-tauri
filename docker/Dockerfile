@@ -1,17 +1,17 @@
-# Use an image with Rust and Node.js pre-installed, or install them
-FROM node:20-bullseye AS node_base
-FROM rust:1-bullseye
+# Use Debian bookworm to align with WebKitGTK 4.1 package naming.
+FROM node:20-bookworm AS node_base
+FROM rust:1-bookworm
 
 # 1. Optimize APT sources (Use Tsinghua Mirrors explicitly to avoid timeouts)
 RUN echo "Types: deb\n\
 URIs: http://mirrors.tuna.tsinghua.edu.cn/debian\n\
-Suites: bullseye bullseye-updates\n\
+Suites: bookworm bookworm-updates\n\
 Components: main contrib non-free\n\
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\
 \n\
 Types: deb\n\
 URIs: http://mirrors.tuna.tsinghua.edu.cn/debian-security\n\
-Suites: bullseye-security\n\
+Suites: bookworm-security\n\
 Components: main contrib non-free\n\
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg" > /etc/apt/sources.list.d/debian.sources
 
@@ -33,9 +33,9 @@ RUN mkdir -p $HOME/.cargo && \
 # Clean apt cache first to ensure we use new sources
 RUN rm -rf /var/lib/apt/lists/* && \
     apt-get update && apt-get install -y \
-    libwebkit2gtk-4.0-dev \
-    libjavascriptcoregtk-4.0-dev \
-    libsoup2.4-dev \
+    libwebkit2gtk-4.1-dev \
+    libjavascriptcoregtk-4.1-dev \
+    libsoup-3.0-dev \
     build-essential \
     pkg-config \
     curl \

@@ -29,9 +29,18 @@ pub enum ServiceStatus {
 
 // Meeting Models
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeetingAttendee {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Meeting {
     pub id: Option<i64>,
     pub title: String,
+    pub meeting_time: Option<String>,
+    #[serde(default)]
+    pub attendees: Vec<MeetingAttendee>,
     pub transcript: String,
     pub summary: Option<String>,
     pub segments_summary: Option<String>,

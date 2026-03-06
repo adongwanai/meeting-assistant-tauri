@@ -10,8 +10,41 @@ import { Input } from '../components/ui/input';
 import { ProgressBar, TranscriptDisplay, SpeakerBadge } from '../components';
 import { ArrowLeft, Mic, FileText, CheckCircle2, AlertCircle, Copy, Play, Download } from 'lucide-react';
 import { applySpeakerProfiles, buildSpeakerProfiles, parseTranscript, type SpeakerProfile } from '../lib/transcript';
-import { generateMeetingSummary } from '../lib/llmSummary';
+import { buildAutoMeetingTitle, generateMeetingSummary } from '../lib/llmSummary';
 import { useParsedTranscript } from '../hooks/useParsedTranscript';
+
+const TEMPLATE_TAGS: Record<string, string[]> = {
+  weekly: ['周例会'],
+  review: ['项目评审'],
+  alignment: ['需求对齐'],
+  client: ['客户沟通'],
+  retrospective: ['复盘会议'],
+  blank: [],
+};
+
+const parseQueryBool = (value: string | null): boolean | null => {
+  if (value === null) return null;
+  const normalized = value.trim().toLowerCase();
+  if (['1', 'true', 'yes'].includes(normalized)) return true;
+  if (['0', 'false', 'no'].includes(normalized)) return false;
+  return null;
+};
+
+const parseAttendeesParam = (value: string | null) => {
+  if (!value) return [] as Array<{ name: string; email: string }>;
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [] as Array<{ name: string; email: string }>;
+    return parsed
+      .map((item: any) => ({
+        name: typeof item?.name === 'string' ? item.name.trim() : '',
+        email: typeof item?.email === 'string' ? item.email.trim() : '',
+      }))
+      .filter((item: { name: string; email: string }) => item.name || item.email);
+  } catch (error) {
+    return [] as Array<{ name: string; email: string }>;
+  }
+};
 
 export default function TranscribePage() {
   const { id } = useParams<{ id: string }>();
@@ -55,9 +88,30 @@ export default function TranscribePage() {
   };
 
   const transcriptValue = transcript ?? '';
-  const autoStart = useMemo(() => {
+  const autoOverride = useMemo(() => {
     const params = new URLSearchParams(location.search);
-    return params.get('auto') === '1';
+    return parseQueryBool(params.get('auto'));
+  }, [location.search]);
+
+  const createMeetingOverride = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return parseQueryBool(params.get('createMeeting'));
+  }, [location.search]);
+
+  const templateTags = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    const template = params.get('template')?.trim().toLowerCase() || '';
+    return TEMPLATE_TAGS[template] || [];
+  }, [location.search]);
+
+  const meetingTime = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return params.get('meetingTime')?.trim() || '';
+  }, [location.search]);
+
+  const attendees = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return parseAttendeesParam(params.get('attendees'));
   }, [location.search]);
   const { segments: parsedSegments } = useParsedTranscript(transcriptValue);
 
@@ -177,8 +231,9 @@ ${transcriptValue}
     const autoRun = async () => {
       try {
         const settings = await settingsService.get();
-        const shouldAutoTranscribe =
-          autoStart || settings.auto_transcribe === true || settings.auto_transcribe === 'true';
+        const shouldAutoTranscribe = autoOverride !== null
+          ? autoOverride
+          : settings.auto_transcribe === true || settings.auto_transcribe === 'true';
         if (shouldAutoTranscribe) {
           autoTranscribeRef.current = true;
           handleTranscribe();
@@ -189,7 +244,7 @@ ${transcriptValue}
     };
 
     autoRun();
-  }, [recording, transcribing, transcript, autoStart]);
+  }, [recording, transcribing, transcript, autoOverride]);
 
   useEffect(() => {
     return () => {
@@ -300,30 +355,36 @@ ${transcriptValue}
       const parseBool = (value: any) => value === true || value === 'true';
       const autoSummary = parseBool(settings.auto_generate_summary);
       const autoUpdateTitle = parseBool(settings.auto_update_title);
-
-      const shouldCreateMeeting = true;
+      const shouldCreateMeeting = createMeetingOverride !== null
+        ? createMeetingOverride
+        : parseBool(settings.auto_create_meeting);
 
       if (!transcriptText) {
         await refreshRecording(true);
         return;
       }
 
-      if (autoSummary) {
+      if (autoSummary && shouldCreateMeeting) {
         setSummarizing(true);
         try {
-          const llmUrl = settings.llm_service_url || 'http://localhost:8080/v1/chat/completions';
-          const summary = await generateMeetingSummary(transcriptText, llmUrl);
+          const llmConfig = {
+            llmUrl: settings.llm_service_url || 'http://localhost:8080/v1/chat/completions',
+            llmModel: settings.llm_model || '',
+            llmApiKey: settings.llm_api_key || '',
+          };
+          const summary = await generateMeetingSummary(transcriptText, llmConfig);
           const overviewText = summary.overview || summary.raw || '';
-          const normalized = overviewText.replace(/\s+/g, ' ').trim();
-          const title = autoUpdateTitle && normalized
-            ? normalized.slice(0, 24)
+          const title = autoUpdateTitle
+            ? buildAutoMeetingTitle(summary, recording?.title || '新会议', 10)
             : recording?.title || '新会议';
           const meeting = {
             title,
+            meeting_time: meetingTime || undefined,
+            attendees,
             transcript: transcriptText,
             summary: overviewText,
             keypoints: summary.keyPoints.length ? JSON.stringify(summary.keyPoints) : '',
-            tags: [],
+            tags: templateTags,
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
           };
@@ -340,8 +401,10 @@ ${transcriptValue}
       if (shouldCreateMeeting && !autoSummary) {
         const meeting = {
           title: recording?.title || '新会议',
+          meeting_time: meetingTime || undefined,
+          attendees,
           transcript: transcriptText,
-          tags: [],
+          tags: templateTags,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
@@ -372,8 +435,10 @@ ${transcriptValue}
     try {
       const meeting = {
         title: recording?.title || '新会议',
+        meeting_time: meetingTime || undefined,
+        attendees,
         transcript: transcriptValue,
-        tags: [],
+        tags: templateTags,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
@@ -434,16 +499,27 @@ ${transcriptValue}
     setSummarizing(true);
     try {
       const settings = await settingsService.get();
-      const llmUrl = settings.llm_service_url || 'http://localhost:8080/v1/chat/completions';
-      const summary = await generateMeetingSummary(transcriptValue, llmUrl);
+      const parseBool = (value: any) => value === true || value === 'true';
+      const autoUpdateTitle = parseBool(settings.auto_update_title);
+      const llmConfig = {
+        llmUrl: settings.llm_service_url || 'http://localhost:8080/v1/chat/completions',
+        llmModel: settings.llm_model || '',
+        llmApiKey: settings.llm_api_key || '',
+      };
+      const summary = await generateMeetingSummary(transcriptValue, llmConfig);
       const overviewText = summary.overview || summary.raw || '';
+      const title = autoUpdateTitle
+        ? buildAutoMeetingTitle(summary, recording?.title || '新会议', 10)
+        : recording?.title || '新会议';
       // Create meeting with summary
       const meeting = {
-        title: recording?.title || '新会议',
+        title,
+        meeting_time: meetingTime || undefined,
+        attendees,
         transcript: transcriptValue,
         summary: overviewText,
         keypoints: summary.keyPoints.length ? JSON.stringify(summary.keyPoints) : '',
-        tags: [],
+        tags: templateTags,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };

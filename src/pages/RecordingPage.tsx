@@ -1,12 +1,46 @@
 import { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { invoke } from '@tauri-apps/api/tauri';
+import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { settingsService } from '../services';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Card, CardContent } from '../components/ui/card';
 import { ArrowLeft, Mic, Pause, Square, Play } from 'lucide-react';
 import { WaveformVisualizer } from '../components';
+
+const TEMPLATE_TITLES: Record<string, string> = {
+  weekly: '周例会',
+  review: '项目评审',
+  alignment: '需求对齐',
+  client: '客户沟通',
+  retrospective: '复盘会议',
+  blank: '新会议',
+};
+
+const parseAutoTranscribeParam = (value: string | null): boolean | null => {
+  if (value === null) return null;
+  const normalized = value.trim().toLowerCase();
+  if (['1', 'true', 'yes'].includes(normalized)) return true;
+  if (['0', 'false', 'no'].includes(normalized)) return false;
+  return null;
+};
+
+const parseAttendeesParam = (value: string | null) => {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item: any) => ({
+        name: typeof item?.name === 'string' ? item.name.trim() : '',
+        email: typeof item?.email === 'string' ? item.email.trim() : '',
+      }))
+      .filter((item: { name: string; email: string }) => item.name || item.email);
+  } catch (error) {
+    return [];
+  }
+};
 
 export default function RecordingPage() {
   const navigate = useNavigate();
@@ -18,7 +52,10 @@ export default function RecordingPage() {
   const [audioLevel, setAudioLevel] = useState(0);
   const sessionIdRef = useRef('');
   const audioLevelUnlistenRef = useRef<UnlistenFn | null>(null);
-  const autoStartRef = useRef(false);
+  const templateRef = useRef<string | null>(null);
+  const autoTranscribeRef = useRef<boolean | null>(null);
+  const meetingTimeRef = useRef<string | null>(null);
+  const attendeesRef = useRef<Array<{ name: string; email: string }>>([]);
 
   useEffect(() => {
     return () => {
@@ -35,12 +72,31 @@ export default function RecordingPage() {
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const autoStart = params.get('autoStart') === '1';
-    const titleParam = params.get('title');
+    const titleParam = params.get('title')?.trim();
+    const templateParam = params.get('template')?.trim().toLowerCase() || null;
+    const validTemplate = templateParam && Object.prototype.hasOwnProperty.call(TEMPLATE_TITLES, templateParam)
+      ? templateParam
+      : null;
+    const meetingTime = params.get('meetingTime')?.trim() || '';
+    const attendees = parseAttendeesParam(params.get('attendees'));
+    const autoTranscribe = parseAutoTranscribeParam(params.get('autoTranscribe'));
+
+    templateRef.current = validTemplate;
+    autoTranscribeRef.current = autoTranscribe;
+    meetingTimeRef.current = meetingTime || null;
+    attendeesRef.current = attendees;
+
     if (titleParam) {
-      setTitle(decodeURIComponent(titleParam));
+      setTitle(titleParam);
+    } else if (validTemplate) {
+      setTitle(TEMPLATE_TITLES[validTemplate]);
     }
-    if (autoStart && !autoStartRef.current) {
-      autoStartRef.current = true;
+
+    if (autoStart) {
+      if (isRecording) {
+        alert('已有录音进行中');
+        return;
+      }
       handleStartRecording();
     }
   }, [location.search]);
@@ -172,7 +228,35 @@ export default function RecordingPage() {
       };
 
       const recordingId = await invoke<number>('save_recording', { recording });
-      navigate(`/transcribe/${recordingId}?auto=1`);
+      let autoCreateMeeting = false;
+      try {
+        const settings = await settingsService.get();
+        autoCreateMeeting = settings.auto_create_meeting === true || settings.auto_create_meeting === 'true';
+      } catch (error) {
+        console.error('Failed to load auto-create setting:', error);
+      }
+
+      const query = new URLSearchParams();
+      if (templateRef.current) {
+        query.set('template', templateRef.current);
+      }
+      const autoTranscribe = autoTranscribeRef.current !== null
+        ? autoTranscribeRef.current
+        : (autoCreateMeeting ? true : null);
+      if (autoTranscribe !== null) {
+        query.set('auto', autoTranscribe ? '1' : '0');
+      }
+      if (autoCreateMeeting && autoTranscribe !== false) {
+        query.set('createMeeting', '1');
+      }
+      if (meetingTimeRef.current) {
+        query.set('meetingTime', meetingTimeRef.current);
+      }
+      if (attendeesRef.current.length > 0) {
+        query.set('attendees', JSON.stringify(attendeesRef.current));
+      }
+      const queryString = query.toString();
+      navigate(queryString ? `/transcribe/${recordingId}?${queryString}` : `/transcribe/${recordingId}`);
     } catch (error) {
       alert('停止录音失败: ' + error);
     }

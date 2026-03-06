@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { actionService, meetingService, settingsService } from '../services';
-import { open } from '@tauri-apps/api/dialog';
-import { writeTextFile } from '@tauri-apps/api/fs';
+import { actionService, integrationService, meetingService, settingsService } from '../services';
+import { open } from '@tauri-apps/plugin-dialog';
+import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { join } from '@tauri-apps/api/path';
 import { Button } from '../components/ui/button';
 import { Card, CardHeader, CardTitle, CardContent } from '../components/ui/card';
@@ -22,7 +22,7 @@ import {
   getSegmentTime,
   type SpeakerProfile,
 } from '../lib/transcript';
-import { generateMeetingSummary, normalizeSummary, parseSummaryResponse } from '../lib/llmSummary';
+import { buildAutoMeetingTitle, generateMeetingSummary, normalizeSummary, parseSummaryResponse } from '../lib/llmSummary';
 import { useParsedTranscript } from '../hooks/useParsedTranscript';
 import type { ActionItem } from '../types';
 import {
@@ -35,7 +35,8 @@ import {
   Tags,
   Clock,
   Sparkles,
-  ListChecks
+  ListChecks,
+  Send
 } from 'lucide-react';
 
 export default function DetailPage() {
@@ -60,6 +61,7 @@ export default function DetailPage() {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [sharingToDingVerse, setSharingToDingVerse] = useState(false);
   const [actionItems, setActionItems] = useState<ActionItem[]>([]);
   const [speakerProfiles, setSpeakerProfiles] = useState<SpeakerProfile[]>([]);
   const [speakerDialogOpen, setSpeakerDialogOpen] = useState(false);
@@ -214,6 +216,58 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
       alert('导出失败: ' + error);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const buildDingVerseContent = (target: any) => {
+    const attendees = Array.isArray(target.attendees)
+      ? target.attendees
+          .map((item: any) => ({
+            name: typeof item?.name === 'string' ? item.name.trim() : '',
+            email: typeof item?.email === 'string' ? item.email.trim() : '',
+          }))
+          .filter((item: { name: string; email: string }) => item.name || item.email)
+      : [];
+
+    const lines: string[] = [
+      `会议标题：${target.title || '未命名会议'}`,
+      `创建时间：${new Date(target.created_at).toLocaleString()}`,
+      `会议时间：${target.meeting_time || '未提供'}`,
+      '',
+      '参会人：',
+      attendees.length > 0
+        ? attendees.map((item: { name: string; email: string }) => `- ${item.name || '未知'} <${item.email || '未提供邮箱'}>`).join('\n')
+        : '- 暂无',
+      '',
+      '会议摘要：',
+      summaryText || '暂无',
+      '',
+      '关键要点：',
+      keypointsList.length > 0 ? keypointsList.map((point: string) => `- ${point}`).join('\n') : '- 暂无',
+      '',
+      '待办事项：',
+      actionItems.length > 0
+        ? actionItems
+            .map((item) => `- ${item.content}${item.assignee ? `（负责人：${item.assignee}）` : ''}`)
+            .join('\n')
+        : '- 暂无',
+    ];
+
+    return lines.join('\n');
+  };
+
+  const handleShareToDingVerse = async () => {
+    if (!meeting) return;
+
+    try {
+      setSharingToDingVerse(true);
+      const content = buildDingVerseContent(meeting);
+      const result = await integrationService.shareToDingVerse(content, 'Kylin');
+      alert(`已发送到 DingVerse，uuid: ${result.uuid}`);
+    } catch (error: any) {
+      alert('发送到 DingVerse 失败: ' + error);
+    } finally {
+      setSharingToDingVerse(false);
     }
   };
 
@@ -421,13 +475,17 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
     setGeneratingSummary(true);
     try {
       const settings = await settingsService.get();
-      const llmUrl = settings.llm_service_url || 'http://localhost:8080/v1/chat/completions';
-      const summary = await generateMeetingSummary(meeting.transcript, llmUrl);
+      const llmConfig = {
+        llmUrl: settings.llm_service_url || 'http://localhost:8080/v1/chat/completions',
+        llmModel: settings.llm_model || '',
+        llmApiKey: settings.llm_api_key || '',
+      };
+      const summary = await generateMeetingSummary(meeting.transcript, llmConfig);
       const overviewText = summary.overview || summary.raw || '';
       const shouldUpdateTitle =
         settings.auto_update_title === true || settings.auto_update_title === 'true';
-      const nextTitle = shouldUpdateTitle && overviewText
-        ? overviewText.replace(/\s+/g, ' ').trim().slice(0, 24)
+      const nextTitle = shouldUpdateTitle
+        ? buildAutoMeetingTitle(summary, meeting.title, 10)
         : meeting.title;
       await saveMeetingUpdates({
         title: nextTitle,
@@ -448,8 +506,12 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
     setGeneratingKeypoints(true);
     try {
       const settings = await settingsService.get();
-      const llmUrl = settings.llm_service_url || 'http://localhost:8080/v1/chat/completions';
-      const summary = await generateMeetingSummary(meeting.transcript, llmUrl);
+      const llmConfig = {
+        llmUrl: settings.llm_service_url || 'http://localhost:8080/v1/chat/completions',
+        llmModel: settings.llm_model || '',
+        llmApiKey: settings.llm_api_key || '',
+      };
+      const summary = await generateMeetingSummary(meeting.transcript, llmConfig);
       const overviewText = summary.overview || summary.raw || '';
       await saveMeetingUpdates({
         keypoints: summary.keyPoints.length ? JSON.stringify(summary.keyPoints) : meeting.keypoints,
@@ -612,6 +674,15 @@ ${target.tags?.length ? target.tags.join(', ') : '暂无'}
           )}
         </div>
         <div className="flex gap-2">
+          <Button
+            variant="outline"
+            onClick={handleShareToDingVerse}
+            className="gap-2"
+            disabled={sharingToDingVerse}
+          >
+            <Send className="h-4 w-4" />
+            {sharingToDingVerse ? '发送中...' : '分享到 DingVerse'}
+          </Button>
           <Button variant="outline" onClick={() => setShowExportDialog(true)} className="gap-2">
             <Download className="h-4 w-4" />
             导出

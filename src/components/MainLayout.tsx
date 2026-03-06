@@ -1,6 +1,6 @@
 import { useEffect, useState, useTransition, type FormEvent } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/tauri";
+import { invoke } from "@tauri-apps/api/core";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { cn } from "../lib/utils";
 import {
@@ -34,6 +34,40 @@ const navigation = [
 interface MainLayoutProps {
   children: React.ReactNode;
 }
+
+interface DeepLinkRecordPayload {
+  title?: string | null;
+  template?: string | null;
+  meetingTime?: string | null;
+  attendees?: Array<{ name: string; email: string }> | null;
+  autoTranscribe?: boolean;
+}
+
+const buildDeepLinkRecordingRoute = (payload: DeepLinkRecordPayload) => {
+  const params = new URLSearchParams();
+  params.set('autoStart', '1');
+  params.set('deeplinkTs', Date.now().toString());
+
+  const title = payload.title?.trim();
+  const template = payload.template?.trim();
+
+  if (title) {
+    params.set('title', title);
+  }
+  if (template) {
+    params.set('template', template);
+  }
+  const meetingTime = payload.meetingTime?.trim();
+  if (meetingTime) {
+    params.set('meetingTime', meetingTime);
+  }
+  if (payload.attendees && payload.attendees.length > 0) {
+    params.set('attendees', JSON.stringify(payload.attendees));
+  }
+
+  params.set('autoTranscribe', payload.autoTranscribe ? '1' : '0');
+  return `/recording?${params.toString()}`;
+};
 
 export default function MainLayout({ children }: MainLayoutProps) {
   const location = useLocation();
@@ -124,6 +158,17 @@ export default function MainLayout({ children }: MainLayoutProps) {
     let unlistenDetected: UnlistenFn | null = null;
     let unlistenEnded: UnlistenFn | null = null;
     let unlistenSettings: UnlistenFn | null = null;
+    let unlistenDeepLink: UnlistenFn | null = null;
+
+    invoke<DeepLinkRecordPayload | null>('consume_pending_deep_link_record')
+      .then((payload) => {
+        if (!payload) return;
+        setToastMessage('已接收外部录音请求');
+        navigate(buildDeepLinkRecordingRoute(payload));
+      })
+      .catch((error) => {
+        console.error('Failed to consume pending deep link:', error);
+      });
 
     listen<{ title: string; source: string }>('meeting-detected', (event) => {
       const title = event.payload?.title || '会议';
@@ -165,10 +210,20 @@ export default function MainLayout({ children }: MainLayoutProps) {
       console.error('Failed to listen settings-updated:', error);
     });
 
+    listen<DeepLinkRecordPayload>('deep-link-record', (event) => {
+      setToastMessage('已接收外部录音请求');
+      navigate(buildDeepLinkRecordingRoute(event.payload || {}));
+    }).then((unlisten) => {
+      unlistenDeepLink = unlisten;
+    }).catch((error) => {
+      console.error('Failed to listen deep-link-record:', error);
+    });
+
     return () => {
       if (unlistenDetected) unlistenDetected();
       if (unlistenEnded) unlistenEnded();
       if (unlistenSettings) unlistenSettings();
+      if (unlistenDeepLink) unlistenDeepLink();
     };
   }, [automationSettings.auto_start_recording, navigate]);
 

@@ -12,10 +12,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import ProgressBar from '../components/ProgressBar';
 import { Mic, Upload, Plus, Play, Trash2, FileText, Clock, CheckCircle2, Timer, Pencil, X, Check } from 'lucide-react';
 import { appDataDir, join } from '@tauri-apps/api/path';
-import { open } from '@tauri-apps/api/dialog';
-import { platform } from '@tauri-apps/api/os';
-import { convertFileSrc, invoke } from '@tauri-apps/api/tauri';
-import { BaseDirectory, copyFile, createDir, writeBinaryFile } from '@tauri-apps/api/fs';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { open } from '@tauri-apps/plugin-dialog';
+import { BaseDirectory, copyFile, mkdir, writeFile } from '@tauri-apps/plugin-fs';
 
 export default function RecordingsPage() {
   const detectLinuxRuntime = () => {
@@ -38,8 +37,7 @@ export default function RecordingsPage() {
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const uploadProgressTimerRef = useRef<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isLinux, setIsLinux] = useState(detectLinuxRuntime);
-  const isLinuxRuntime = isLinux || detectLinuxRuntime();
+  const isLinuxRuntime = detectLinuxRuntime();
 
   const logUploadStep = async (message: string) => {
     try {
@@ -52,12 +50,6 @@ export default function RecordingsPage() {
   useEffect(() => {
     fetchRecordings();
   }, [fetchRecordings]);
-
-  useEffect(() => {
-    platform()
-      .then((current) => setIsLinux(current === 'linux'))
-      .catch(() => setIsLinux(false));
-  }, []);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -201,7 +193,7 @@ export default function RecordingsPage() {
   const saveImportedRecording = async (sourceFileName: string, fileBuffer: Uint8Array, duration: number) => {
     const appDir = await appDataDir();
     const recordingsDir = 'recordings';
-    await createDir(recordingsDir, { dir: BaseDirectory.AppData, recursive: true });
+    await mkdir(recordingsDir, { baseDir: BaseDirectory.AppData, recursive: true });
 
     const extension = getFileExtension(sourceFileName);
     const safeTitle = getBaseTitle(sourceFileName).replace(/[\\/:*?"<>|]/g, '_');
@@ -209,7 +201,7 @@ export default function RecordingsPage() {
     const fileName = `${safeTitle}-${timestamp}${extension ? `.${extension}` : ''}`;
     const relativePath = `${recordingsDir}/${fileName}`;
 
-    await writeBinaryFile(relativePath, fileBuffer, { dir: BaseDirectory.AppData });
+    await writeFile(relativePath, fileBuffer, { baseDir: BaseDirectory.AppData });
     const audioPath = await join(appDir, relativePath);
 
     await saveRecording({
@@ -237,7 +229,7 @@ export default function RecordingsPage() {
       }
       const appDir = await appDataDir();
       const recordingsDir = 'recordings';
-      await createDir(recordingsDir, { dir: BaseDirectory.AppData, recursive: true });
+      await mkdir(recordingsDir, { baseDir: BaseDirectory.AppData, recursive: true });
 
       const extension = getFileExtension(fileName);
       const safeTitle = getBaseTitle(fileName).replace(/[\\/:*?"<>|]/g, '_');
@@ -278,11 +270,6 @@ export default function RecordingsPage() {
       if (typeof selected === 'string') {
         await logUploadStep(`dialog selected: ${selected}`);
         await handleImportFromPath(selected);
-        return;
-      }
-      if (Array.isArray(selected) && selected.length > 0) {
-        await logUploadStep(`dialog selected[0]: ${selected[0]}`);
-        await handleImportFromPath(selected[0]);
         return;
       }
       await logUploadStep('dialog canceled or empty selection');

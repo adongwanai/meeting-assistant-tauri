@@ -19,6 +19,8 @@ impl Database {
             "CREATE TABLE IF NOT EXISTS meetings (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL,
+                meeting_time TEXT,
+                attendees TEXT DEFAULT '[]',
                 transcript TEXT NOT NULL DEFAULT '',
                 summary TEXT,
                 segments_summary TEXT,
@@ -29,6 +31,7 @@ impl Database {
             )",
             [],
         )?;
+        self.ensure_meeting_columns()?;
 
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS action_items (
@@ -102,6 +105,28 @@ impl Database {
         )?;
 
         self.ensure_default_templates()?;
+        Ok(())
+    }
+
+    fn ensure_meeting_columns(&self) -> SqliteResult<()> {
+        let alter_statements = [
+            "ALTER TABLE meetings ADD COLUMN meeting_time TEXT",
+            "ALTER TABLE meetings ADD COLUMN attendees TEXT DEFAULT '[]'",
+        ];
+
+        for statement in alter_statements {
+            match self.conn.execute(statement, []) {
+                Ok(_) => {}
+                Err(error) => {
+                    let error_text = error.to_string();
+                    if error_text.contains("duplicate column name") {
+                        continue;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -189,23 +214,29 @@ impl Database {
     // Meetings
     pub fn get_all_meetings(&self) -> Result<Vec<Meeting>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, transcript, summary, segments_summary, keypoints, tags, created_at, updated_at 
+            "SELECT id, title, meeting_time, attendees, transcript, summary, segments_summary, keypoints, tags, created_at, updated_at
              FROM meetings ORDER BY created_at DESC"
         )?;
 
         let meetings = stmt.query_map([], |row| {
+            let attendees_raw: Option<String> = row.get(3)?;
             Ok(Meeting {
                 id: Some(row.get(0)?),
                 title: row.get(1)?,
-                transcript: row.get(2)?,
-                summary: row.get(3)?,
-                segments_summary: row.get(4)?,
-                keypoints: row.get(5)?,
-                action_items: None,
-                tags: serde_json::from_str(row.get::<_, String>(6)?.as_str())
+                meeting_time: row.get(2)?,
+                attendees: attendees_raw
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
                     .unwrap_or_default(),
-                created_at: row.get(7)?,
-                updated_at: row.get(8)?,
+                transcript: row.get(4)?,
+                summary: row.get(5)?,
+                segments_summary: row.get(6)?,
+                keypoints: row.get(7)?,
+                action_items: None,
+                tags: serde_json::from_str(row.get::<_, String>(8)?.as_str())
+                    .unwrap_or_default(),
+                created_at: row.get(9)?,
+                updated_at: row.get(10)?,
             })
         })?.collect::<SqliteResult<Vec<_>>>()?;
 
@@ -214,23 +245,29 @@ impl Database {
 
     pub fn get_meeting_overviews(&self) -> Result<Vec<Meeting>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, summary, segments_summary, keypoints, tags, created_at, updated_at 
+            "SELECT id, title, meeting_time, attendees, summary, segments_summary, keypoints, tags, created_at, updated_at
              FROM meetings ORDER BY created_at DESC"
         )?;
 
         let meetings = stmt.query_map([], |row| {
+            let attendees_raw: Option<String> = row.get(3)?;
             Ok(Meeting {
                 id: Some(row.get(0)?),
                 title: row.get(1)?,
-                transcript: String::new(),
-                summary: row.get(2)?,
-                segments_summary: row.get(3)?,
-                keypoints: row.get(4)?,
-                action_items: None,
-                tags: serde_json::from_str(row.get::<_, String>(5)?.as_str())
+                meeting_time: row.get(2)?,
+                attendees: attendees_raw
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
                     .unwrap_or_default(),
-                created_at: row.get(6)?,
-                updated_at: row.get(7)?,
+                transcript: String::new(),
+                summary: row.get(4)?,
+                segments_summary: row.get(5)?,
+                keypoints: row.get(6)?,
+                action_items: None,
+                tags: serde_json::from_str(row.get::<_, String>(7)?.as_str())
+                    .unwrap_or_default(),
+                created_at: row.get(8)?,
+                updated_at: row.get(9)?,
             })
         })?.collect::<SqliteResult<Vec<_>>>()?;
 
@@ -239,23 +276,29 @@ impl Database {
 
     pub fn get_meeting(&self, id: i64) -> Result<Meeting> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, transcript, summary, segments_summary, keypoints, tags, created_at, updated_at 
+            "SELECT id, title, meeting_time, attendees, transcript, summary, segments_summary, keypoints, tags, created_at, updated_at
              FROM meetings WHERE id = ?"
         )?;
 
         let meeting = stmt.query_row([id], |row| {
+            let attendees_raw: Option<String> = row.get(3)?;
             Ok(Meeting {
                 id: Some(row.get(0)?),
                 title: row.get(1)?,
-                transcript: row.get(2)?,
-                summary: row.get(3)?,
-                segments_summary: row.get(4)?,
-                keypoints: row.get(5)?,
-                action_items: None,
-                tags: serde_json::from_str(row.get::<_, String>(6)?.as_str())
+                meeting_time: row.get(2)?,
+                attendees: attendees_raw
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
                     .unwrap_or_default(),
-                created_at: row.get(7)?,
-                updated_at: row.get(8)?,
+                transcript: row.get(4)?,
+                summary: row.get(5)?,
+                segments_summary: row.get(6)?,
+                keypoints: row.get(7)?,
+                action_items: None,
+                tags: serde_json::from_str(row.get::<_, String>(8)?.as_str())
+                    .unwrap_or_default(),
+                created_at: row.get(9)?,
+                updated_at: row.get(10)?,
             })
         })?;
 
@@ -264,13 +307,16 @@ impl Database {
 
     pub fn save_meeting(&self, meeting: Meeting) -> Result<i64> {
         let tags_json = serde_json::to_string(&meeting.tags)?;
+        let attendees_json = serde_json::to_string(&meeting.attendees).unwrap_or_else(|_| "[]".to_string());
 
         if let Some(id) = meeting.id {
             self.conn.execute(
-                "UPDATE meetings SET title = ?, transcript = ?, summary = ?, segments_summary = ?, 
+                "UPDATE meetings SET title = ?, meeting_time = ?, attendees = ?, transcript = ?, summary = ?, segments_summary = ?, 
                  keypoints = ?, tags = ?, updated_at = datetime('now') WHERE id = ?",
                 [
                     &meeting.title,
+                    &meeting.meeting_time.unwrap_or_default(),
+                    &attendees_json,
                     &meeting.transcript,
                     &meeting.summary.unwrap_or_default(),
                     &meeting.segments_summary.unwrap_or_default(),
@@ -282,10 +328,12 @@ impl Database {
             Ok(id)
         } else {
             self.conn.execute(
-                "INSERT INTO meetings (title, transcript, summary, segments_summary, keypoints, tags) 
-                 VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO meetings (title, meeting_time, attendees, transcript, summary, segments_summary, keypoints, tags) 
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     &meeting.title,
+                    &meeting.meeting_time.unwrap_or_default(),
+                    &attendees_json,
                     &meeting.transcript,
                     &meeting.summary.unwrap_or_default(),
                     &meeting.segments_summary.unwrap_or_default(),
@@ -305,25 +353,31 @@ impl Database {
     pub fn search_meetings(&self, query: &str) -> Result<Vec<Meeting>> {
         let pattern = format!("%{}%", query);
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, transcript, summary, segments_summary, keypoints, tags, created_at, updated_at 
+            "SELECT id, title, meeting_time, attendees, transcript, summary, segments_summary, keypoints, tags, created_at, updated_at
              FROM meetings 
              WHERE title LIKE ? OR transcript LIKE ? OR summary LIKE ?
              ORDER BY created_at DESC"
         )?;
 
         let meetings = stmt.query_map([&pattern, &pattern, &pattern], |row| {
+            let attendees_raw: Option<String> = row.get(3)?;
             Ok(Meeting {
                 id: Some(row.get(0)?),
                 title: row.get(1)?,
-                transcript: row.get(2)?,
-                summary: row.get(3)?,
-                segments_summary: row.get(4)?,
-                keypoints: row.get(5)?,
-                action_items: None,
-                tags: serde_json::from_str(row.get::<_, String>(6)?.as_str())
+                meeting_time: row.get(2)?,
+                attendees: attendees_raw
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
                     .unwrap_or_default(),
-                created_at: row.get(7)?,
-                updated_at: row.get(8)?,
+                transcript: row.get(4)?,
+                summary: row.get(5)?,
+                segments_summary: row.get(6)?,
+                keypoints: row.get(7)?,
+                action_items: None,
+                tags: serde_json::from_str(row.get::<_, String>(8)?.as_str())
+                    .unwrap_or_default(),
+                created_at: row.get(9)?,
+                updated_at: row.get(10)?,
             })
         })?.collect::<SqliteResult<Vec<_>>>()?;
 
@@ -569,6 +623,12 @@ impl Database {
         }
         if !settings.contains_key("llm_service_url") {
             settings.insert("llm_service_url".into(), serde_json::json!("http://localhost:8080/v1/chat/completions"));
+        }
+        if !settings.contains_key("llm_model") {
+            settings.insert("llm_model".into(), serde_json::json!(""));
+        }
+        if !settings.contains_key("llm_api_key") {
+            settings.insert("llm_api_key".into(), serde_json::json!(""));
         }
 
         Ok(serde_json::Value::Object(settings))
